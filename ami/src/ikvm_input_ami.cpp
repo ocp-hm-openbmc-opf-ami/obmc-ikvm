@@ -23,38 +23,48 @@ namespace ikvm
 using namespace phosphor::logging;
 using namespace sdbusplus::xyz::openbmc_project::Common::File::Error;
 
-int Input::readKeyBoardOutReport()
+int Input::readKeyBoardOutReport(int waitMs)
 {
     char buf[KEY_REPORT_LENGTH] = {0};
-    int usbfd = -1;
     int ret = 0;
     int cmd_len = -1;
 
+    if (keyboardFd < 0)
+    {
+        log<level::ERR>("Keyboard fd not open",
+                        entry("PATH=%s", keyboardPath.c_str()));
+        return -1;
+    }
+
     fd_set rfds;
-    usbfd = open(keyboardPath.c_str(), O_RDWR | O_CLOEXEC | O_NONBLOCK);
-    if (usbfd < 0)
-    {
-        log<level::ERR>("Failed to open input device",
-                        entry("PATH=%s", keyboardPath.c_str()),
-                        entry("ERROR=%s", strerror(errno)));
-        return -errno;
-    }
+    struct timeval tv;
 
-    FD_ZERO(&rfds);
-    FD_SET(STDIN_FILENO, &rfds);
-    FD_SET(usbfd, &rfds);
-    ret = select(usbfd + 1, &rfds, NULL, NULL, NULL);
+    for (int pass = 0; pass < HOST_LED_DRAIN_MAX; ++pass)
+    {
+        tv.tv_sec = (pass == 0) ? waitMs / 1000 : 0;
+        tv.tv_usec = (pass == 0) ? (waitMs % 1000) * 1000 : 0;
 
-    if (ret < 0)
-    {
-        log<level::ERR>("select() : ", entry("ERROR=%s", strerror(errno)));
-        return -errno;
-    }
-    if (FD_ISSET(usbfd, &rfds))
-    {
-        cmd_len = read(usbfd, buf, KEY_REPORT_LENGTH - 1);
+        FD_ZERO(&rfds);
+        FD_SET(keyboardFd, &rfds);
+        ret = select(keyboardFd + 1, &rfds, NULL, NULL, &tv);
+
+        if (ret < 0)
+        {
+            log<level::ERR>("select() : ", entry("ERROR=%s", strerror(errno)));
+            return -errno;
+        }
+        if (ret == 0 || !FD_ISSET(keyboardFd, &rfds))
+        {
+            break;
+        }
+
+        cmd_len = read(keyboardFd, buf, KEY_REPORT_LENGTH - 1);
         if (cmd_len < 0)
         {
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+            {
+                break;
+            }
             log<level::ERR>("Failed to read keyboard report",
                             entry("ERROR=%s", strerror(errno)));
             return -errno;
@@ -62,7 +72,6 @@ int Input::readKeyBoardOutReport()
 
         keyboardLedState.Byte = static_cast<uint8_t>(buf[0]);
     }
-    close(usbfd);
     log<level::DEBUG>(
         "\n === keyboardLedState === \n",
         entry("keyboardLedState:%2x", keyboardLedState.Byte),
