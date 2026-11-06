@@ -7,13 +7,32 @@ project(
     meson_version: '>=1.1.1',
 )
 
-
 # Check and define macro for dual node support
 if get_option('dual_node').enabled()
     add_project_arguments('-DMULTI_HOST_DEFAULT_MODE', language: 'cpp')
     message('Dual Node support is enabled')
 else
     message('Dual Node support is disabled')
+endif
+
+# Check and define macro for nuvoton support
+if get_option('NUVOTON').enabled()
+    add_project_arguments('-DNUVOTON_ENABLED', language: 'cpp')
+    message('NUVOTON support is enabled')
+else
+    message('NUVOTON support is disabled')
+endif
+
+# libjpeg is required only for the Nuvoton RGB565->JPEG conversion (BSOD
+# screenshot / video record). Keep it scoped to Nuvoton builds.
+nuvoton_deps = []
+if get_option('NUVOTON').enabled()
+    cc = meson.get_compiler('cpp')
+    jpeg_dep = dependency('libjpeg', required: false)
+    if not jpeg_dep.found()
+        jpeg_dep = cc.find_library('jpeg', has_headers: ['jpeglib.h'])
+    endif
+    nuvoton_deps += jpeg_dep
 endif
 
 install_data(
@@ -78,6 +97,7 @@ executable(
         dependency('sdbusplus'),
         dependency('threads'),
         dependency('boost'),
+        nuvoton_deps,
     ],
     install: true,
 )
@@ -95,6 +115,18 @@ if get_option('dual_node').enabled()
         'start-ipkvm1.service',
         install: true,
         install_dir: dependency('systemd').get_variable('systemdsystemunitdir'),
+    )
+endif
+
+# Only install Nuvoton configuration file when NUVOTON is enabled
+if get_option('NUVOTON').enabled()
+    fs.copyfile(
+        '10_ExecStart_Nuvoton-Enablement.conf',
+        install: true,
+        install_dir:
+            dependency('systemd').get_variable(
+                'systemdsystemunitdir')
+                /'start-ipkvm.service.d'
     )
 endif
 

@@ -230,6 +230,9 @@ sdbusplus::bus::match_t Monitor::powerStatMonitor(
                         hostPowerState = "Off";
                     else if (powerValue.find("On") != std::string::npos)
                         hostPowerState = "On";
+                    log<level::DEBUG>("Power state changed",
+                                      phosphor::logging::entry(
+                                          "STATE=%s", hostPowerState.c_str()));
                 }
             }
         }

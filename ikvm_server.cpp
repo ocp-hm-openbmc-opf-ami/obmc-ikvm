@@ -10,6 +10,7 @@
 #include <phosphor-logging/log.hpp>
 #include <xyz/openbmc_project/Common/error.hpp>
 
+#include <algorithm>
 #include <cctype>
 #include <iomanip>
 #include <iostream>
@@ -32,6 +33,10 @@ using namespace sdbusplus::xyz::openbmc_project::Common::Error;
 
 Server::Server(const Args& args, Input& i, Video& v) :
     pendingResize(false), frameCounter(0), numClients(0), input(i), video(v)
+#ifdef NUVOTON_ENABLED
+    ,
+    captureModeCounter(COMPLETE_FRAME_COUNT), fpsCounter(0)
+#endif
 {
     std::string ip("localhost");
     const Args::CommandLine& commandLine = args.getCommandLine();
@@ -51,7 +56,13 @@ Server::Server(const Args& args, Input& i, Video& v) :
 
     framebuffer.resize(
         video.getHeight() * video.getWidth() * Video::bytesPerPixel, 0);
+#ifdef NUVOTON_ENABLED
+    framebufferStaging.resize(framebuffer.size(), 0);
+#endif
 
+#ifdef NUVOTON_ENABLED
+    rfbNuInitRfbFormat(server);
+#endif
     server->screenData = this;
     server->frameBuffer = framebuffer.data();
     server->newClientHook = newClient;
@@ -59,8 +70,9 @@ Server::Server(const Args& args, Input& i, Video& v) :
                                     (char*)cursorMask);
     server->cursor->xhot = 1;
     server->cursor->yhot = 1;
-
+#ifndef NUVOTON_ENABLED
     rfbStringToAddr(&ip[0], &server->listenInterface);
+#endif
 
     /* Support AST2750 dual nodes */
     if (args.getVideoPath() == "/dev/video1")
@@ -78,6 +90,16 @@ Server::Server(const Args& args, Input& i, Video& v) :
     server->ptrAddEvent = Input::pointerEvent;
 
     processTime = (1000000 / video.getFrameRate()) - 100;
+#ifdef NUVOTON_ENABLED
+    // Keep the server/video handshake latency bounded for interactive input:
+    // large processTime values (for lower configured frame rates) make each
+    // server round block too long before statusUpdateThread can publish the
+    // next frame.
+    constexpr long minProcessTimeUsec = 2000;
+    constexpr long maxProcessTimeUsec = 8000;
+    processTime =
+        std::clamp(processTime, minProcessTimeUsec, maxProcessTimeUsec);
+#endif
 
     calcFrameCRC = args.getCalcFrameCRC();
     video.isNewClient = false;
@@ -105,9 +127,29 @@ void Server::resize()
 void Server::run()
 {
 #ifndef TEST
+#ifdef NUVOTON_ENABLED
+    // Call rfbProcessEvents() in a small, fixed number of slices (not a
+    // fixed slice duration). Keeping this path lock-free avoids persistent
+    // contention with sendFrame's RGB565 publish path.
+    constexpr long numSlices = 5;
+    long remaining = processTime;
+    long sliceUsec = processTime / numSlices;
+
+    if (sliceUsec < 1000)
+    {
+        sliceUsec = processTime > 0 ? processTime : 1000;
+    }
+
+    do
+    {
+        long slice = remaining < sliceUsec ? remaining : sliceUsec;
+        rfbProcessEvents(server, slice);
+        remaining -= slice;
+    } while (remaining > 0);
+#else
     rfbProcessEvents(server, processTime);
 #endif
-
+#endif
     rfbClientPtr cl = server->clientHead;
     while (cl)
     {
@@ -161,8 +203,242 @@ void Server::run()
     }
 }
 
+rfbBool Server::rfbSendCompressedDataHextile(rfbClientPtr cl, char* buf,
+                                             int compressedLen)
+{
+    int i, portionLen;
+    portionLen = UPDATE_BUF_SIZE;
+
+    for (i = 0; i < compressedLen; i += portionLen)
+    {
+        if (i + portionLen > compressedLen)
+        {
+            portionLen = compressedLen - i;
+        }
+        if (cl->ublen + portionLen > UPDATE_BUF_SIZE)
+        {
+            if (!rfbSendUpdateBuf(cl))
+                return FALSE;
+        }
+        memcpy(&cl->updateBuf[cl->ublen], &buf[i], portionLen);
+        cl->ublen += portionLen;
+    }
+
+    return TRUE;
+}
+
+void Server::checkClientFormat()
+{
+    // Force RGB565 raw from the driver for all Nuvoton clients; per-client
+    // encoding negotiation (e.g. HW Hextile) is not performed here.
+    uint32_t format = V4L2_PIX_FMT_RGB565;
+
+    if (video.getWantedPixelFormat() != format)
+    {
+        video.setWantedPixelFormat(format);
+        video.restart();
+    }
+}
+
 void Server::sendFrame()
 {
+#ifdef NUVOTON_ENABLED
+    char* data = nullptr;
+    rfbClientIteratorPtr it;
+    rfbClientPtr cl;
+    bool anyClientNeedUpdate = false;
+    bool anyClientSkipFrame = false;
+    bool noSignal = false;
+    unsigned int rectCount = 0;
+    size_t dataSize = 0;
+
+    if (pendingResize)
+    {
+        return;
+    }
+
+    // Video dimensions can change while no client is attached (e.g. a
+    // screenshot), and newClient() clears any resize queued for that.
+    if (server->width != static_cast<int>(video.getWidth()) ||
+        server->height != static_cast<int>(video.getHeight()))
+    {
+        pendingResize = true;
+        return;
+    }
+
+    it = rfbGetClientIterator(server);
+
+    while ((cl = rfbClientIteratorNext(it)))
+    {
+        ClientData* cd = (ClientData*)cl->clientData;
+
+        if (!cd)
+            continue;
+
+        sessionTimeOut(cl);
+
+        /* Disconnecting the clients immediately when KVM has been disabled from
+         * WebUI*/
+        if (isKvmDisabled)
+        {
+            handleKVMServiceDisabled(cl->screen);
+            rfbCloseClient(cl);
+            // Log the event of KVM redirection being disabled
+            ikvm::eventLogSupport("OpenBMC.0.1.KVMRedirectionDisabled");
+            continue;
+        }
+        /* Disconnect the clients when unregister happen from other services*/
+        if (cd->sessionId)
+        {
+            bool found = false;
+            for (const auto& id : activeSessionIDs)
+            {
+                if (cd->sessionId == id)
+                {
+                    found = true;
+                    break;
+                }
+            }
+            if (!found)
+            {
+                rfbCloseClient(cl);
+                // Log the event of terminated session
+                ikvm::eventLogSupport("OpenBMC.0.1.KVMSessionTerminated");
+            }
+        }
+
+        if (cd->skipFrame)
+        {
+            cd->skipFrame--;
+            anyClientSkipFrame = true;
+            continue;
+        }
+
+        if (cd->needUpdate)
+            anyClientNeedUpdate = true;
+    }
+
+    rfbReleaseClientIterator(it);
+
+    if (!anyClientSkipFrame && anyClientNeedUpdate)
+    {
+        noSignal = (video.getSignalStatus() == V4L2_IN_ST_NO_SIGNAL);
+
+        if (noSignal)
+        {
+            video.getPlaceholderFrame(placeholderFrame);
+            data = placeholderFrame.data();
+            dataSize = placeholderFrame.size();
+        }
+        else
+        {
+            video.getFrame();
+            data = video.getData();
+
+            if (!data)
+            {
+                return;
+            }
+
+            // Send initial full frames, then switch to diff mode for
+            // steady-state throughput.
+            if (captureModeCounter == COMPLETE_FRAME_COUNT)
+                video.setCaptureMode(true);
+
+            if (captureModeCounter != 0)
+                captureModeCounter--;
+            else
+                video.setCaptureMode(false);
+
+            rectCount = video.getRectCount();
+
+            if (!rectCount)
+            {
+                // Keep the last client frame while the static screen has no
+                // changes.
+                return;
+            }
+
+            dataSize = video.getFrameSize();
+        }
+
+        // RGB565 framebuffer write is global, not per-client: do it once here,
+        // before taking libvncserver's client-list lock below, so
+        // frameBufferMutex is never held nested inside it (that ordering
+        // deadlocks against Server::run()'s rfbProcessEvents(), which takes
+        // the client-list lock while already holding frameBufferMutex).
+        if (video.getPixelFormat() == V4L2_PIX_FMT_RGB565)
+        {
+            if (framebufferStaging.size() != dataSize)
+            {
+                framebufferStaging.resize(dataSize);
+            }
+            {
+                // Perform the heavy memcpy outside the shared lock.
+                std::copy_n(data, dataSize, framebufferStaging.data());
+            }
+
+            {
+                // Keep lock hold minimal: only buffer swap + pointer update.
+                std::lock_guard<std::mutex> fbLock(frameBufferMutex);
+                framebuffer.swap(framebufferStaging);
+                server->frameBuffer = framebuffer.data();
+                rfbMarkRectAsModified(server, 0, 0, video.getWidth(),
+                                      video.getHeight());
+            }
+        }
+
+        // video.getFrame() may get the differences compared with last frame
+        // so that all clients need to be updated simultaneously for
+        // synchronization
+        it = rfbGetClientIterator(server);
+        while ((cl = rfbClientIteratorNext(it)))
+        {
+            ClientData* cd = (ClientData*)cl->clientData;
+            rfbFramebufferUpdateMsg* fu =
+                (rfbFramebufferUpdateMsg*)cl->updateBuf;
+
+            cd->needUpdate = false;
+
+            if (cl->enableLastRectEncoding)
+            {
+                fu->nRects = 0xFFFF;
+            }
+            else
+            {
+                fu->nRects = Swap16IfLE(noSignal ? 1 : rectCount);
+            }
+
+            switch (video.getPixelFormat())
+            {
+                case V4L2_PIX_FMT_RGB565:
+                    break;
+
+                case 0x4C545848: /* V4L2_PIX_FMT_HEXTILE Four-character-code */
+                    fu->type = rfbFramebufferUpdate;
+                    cl->ublen = sz_rfbFramebufferUpdateMsg;
+                    rfbSendUpdateBuf(cl);
+
+                    rfbSendCompressedDataHextile(cl, data, dataSize);
+
+                    if (cl->enableLastRectEncoding)
+                    {
+                        rfbSendLastRectMarker(cl);
+                    }
+                    rfbSendUpdateBuf(cl);
+                    break;
+
+                default:
+                    break;
+            }
+        }
+
+        rfbReleaseClientIterator(it);
+        dumpFps();
+    }
+
+#else
+
     static int noValidDataFrameCount = NO_VALID_FRAME_COUNT_RESET;
     char* data = video.getData();
     rfbClientIteratorPtr it;
@@ -404,6 +680,7 @@ void Server::sendFrame()
 
     if (frame_sent || isAst2700Platform)
         video.releaseFrames();
+#endif
 }
 
 void Server::clientFramebufferUpdateRequest(
@@ -484,7 +761,9 @@ void Server::clientGone(rfbClientPtr cl)
             log<level::ERR>("Error disconnecting input",
                             entry("ERROR=%s", e.what()));
         }
+#ifndef NUVOTON_ENABLED
         updatePowerSaveMode(1);
+#endif
         rfbMarkRectAsModified(server->server, 0, 0, server->video.getWidth(),
                               server->video.getHeight());
     }
@@ -507,11 +786,16 @@ enum rfbNewClientAction Server::newClient(rfbClientPtr cl)
 
     cl->clientGoneHook = clientGone;
     cl->clientFramebufferUpdateRequestHook = clientFramebufferUpdateRequest;
+#ifdef NUVOTON_ENABLED
+    server->captureModeCounter = COMPLETE_FRAME_COUNT;
+#endif
     cl->clientCutTextMsgHandlerHook = clientCutTextMsgHandler;
 
     ClientData* cd = (ClientData*)cl->clientData;
 
+#ifndef NUVOTON_ENABLED
     updatePowerSaveMode(0); // Disable power saving mode
+#endif
     cd->isNewSession = true;
 
     // Log the event of a new KVM connection
@@ -522,6 +806,15 @@ enum rfbNewClientAction Server::newClient(rfbClientPtr cl)
         server->input.connect();
         server->pendingResize = false;
         server->frameCounter = 0;
+#ifdef NUVOTON_ENABLED
+        // After daemon-only restart with host already in a graphical mode,
+        // force a clean stream/capture reset so we don't reuse stale driver
+        // state that can render as a scrambled first screen.
+        server->video.restart();
+        server->captureModeCounter = COMPLETE_FRAME_COUNT;
+        rfbMarkRectAsModified(server->server, 0, 0, server->video.getWidth(),
+                              server->video.getHeight());
+#endif
     }
 
     if (server->numClients > 1)
@@ -544,18 +837,89 @@ enum rfbNewClientAction Server::newClient(rfbClientPtr cl)
     return RFB_CLIENT_ACCEPT;
 }
 
+#ifdef NUVOTON_ENABLED
+
+void Server::rfbNuInitRfbFormat(rfbScreenInfoPtr screen)
+{
+    rfbPixelFormat* format = &screen->serverFormat;
+
+    format->redMax = 31;
+    format->greenMax = 63;
+    format->blueMax = 31;
+    format->redShift = 11;
+    format->greenShift = 5;
+    format->blueShift = 0;
+}
+
+void Server::rfbNuNewFramebuffer(rfbScreenInfoPtr screen, char* framebuffer,
+                                 int width, int height, int bitsPerSample,
+                                 int samplesPerPixel, int bytesPerPixel)
+{
+    rfbClientIteratorPtr iterator;
+    rfbClientPtr cl;
+
+    // Update information in the screenInfo structure
+    if (width & 3)
+        rfbErr("WARNING: New width (%d) is not a multiple of 4.\n", width);
+
+    screen->width = width;
+    screen->height = height;
+    screen->bitsPerPixel = screen->depth = 8 * bytesPerPixel;
+    screen->paddedWidthInBytes = width * bytesPerPixel;
+
+    rfbNuInitRfbFormat(screen);
+
+    screen->frameBuffer = framebuffer;
+
+    // Adjust pointer position if necessary
+    if (screen->cursorX >= width)
+        screen->cursorX = width - 1;
+
+    if (screen->cursorY >= height)
+        screen->cursorY = height - 1;
+
+    // For each client
+    iterator = rfbGetClientIterator(screen);
+    while ((cl = rfbClientIteratorNext(iterator)) != NULL)
+    {
+        /* Mark the screen contents as changed, and schedule sending
+           NewFBSize message if supported by this client. */
+
+        LOCK(cl->updateMutex);
+
+        if (cl->useNewFBSize)
+            cl->newFBSizePending = TRUE;
+
+        TSIGNAL(cl->updateCond);
+        UNLOCK(cl->updateMutex);
+    }
+    rfbReleaseClientIterator(iterator);
+}
+#endif
+
 void Server::doResize()
 {
     rfbClientIteratorPtr it;
     rfbClientPtr cl;
 
-    framebuffer.resize(
-        video.getHeight() * video.getWidth() * Video::bytesPerPixel, 0);
-
-    rfbNewFramebuffer(server, framebuffer.data(), video.getWidth(),
-                      video.getHeight(), Video::bitsPerSample,
-                      Video::samplesPerPixel, Video::bytesPerPixel);
-    rfbMarkRectAsModified(server, 0, 0, video.getWidth(), video.getHeight());
+    {
+#ifdef NUVOTON_ENABLED
+        std::lock_guard<std::mutex> fbLock(frameBufferMutex);
+#endif
+        framebuffer.resize(
+            video.getHeight() * video.getWidth() * Video::bytesPerPixel, 0);
+#ifdef NUVOTON_ENABLED
+        rfbNuNewFramebuffer(server, framebuffer.data(), video.getWidth(),
+                            video.getHeight(), Video::bitsPerSample,
+                            Video::samplesPerPixel, Video::bytesPerPixel);
+#else
+        rfbNewFramebuffer(server, framebuffer.data(), video.getWidth(),
+                          video.getHeight(), Video::bitsPerSample,
+                          Video::samplesPerPixel, Video::bytesPerPixel);
+#endif
+        rfbMarkRectAsModified(server, 0, 0, video.getWidth(),
+                              video.getHeight());
+    }
 
     it = rfbGetClientIterator(server);
 
@@ -574,6 +938,33 @@ void Server::doResize()
     }
 
     rfbReleaseClientIterator(it);
+#ifdef NUVOTON_ENABLED
+    captureModeCounter = COMPLETE_FRAME_COUNT;
+#endif
 }
 
+void Server::dumpFps()
+{
+    timespec end;
+
+    if (!fpsCounter)
+    {
+        clock_gettime(CLOCK_MONOTONIC, &start);
+        fpsCounter++;
+        return;
+    }
+
+    clock_gettime(CLOCK_MONOTONIC, &end);
+
+    if ((end.tv_sec - start.tv_sec) >= FPS_DUMP_RATE)
+    {
+        rfbLog("Sent %d frames in %ds, fps: %d\n", fpsCounter, FPS_DUMP_RATE,
+               fpsCounter / FPS_DUMP_RATE);
+        fpsCounter = 0;
+    }
+    else
+    {
+        fpsCounter++;
+    }
+}
 } // namespace ikvm

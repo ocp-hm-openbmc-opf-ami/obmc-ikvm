@@ -24,7 +24,13 @@ namespace ikvm
 {
 using namespace phosphor::logging;
 using namespace sdbusplus::xyz::openbmc_project::Common::File::Error;
-
+#ifdef NUVOTON_ENABLED
+Input::Input(const std::string& kbdPath, const std::string& ptrPath) :
+    keyboardFd(-1), pointerFd(-1), keyboardReport{0}, pointerReport{0},
+    keyboardPath(kbdPath), pointerPath(ptrPath),
+    keyboardLedState{INITIAL_LED_STATE}
+{}
+#else
 Input::Input(const std::string& kbdPath, const std::string& ptrPath,
              const std::string& udc) :
     keyboardFd(-1), pointerFd(-1), keyboardReport{0}, pointerReport{0},
@@ -51,6 +57,7 @@ Input::Input(const std::string& kbdPath, const std::string& ptrPath,
     hidUdcStream.open(hidUdcPath, std::ios::out | std::ios::app);
 #endif
 }
+#endif
 
 Input::~Input()
 {
@@ -72,6 +79,7 @@ Input::~Input()
 
 void Input::connect()
 {
+#ifndef NUVOTON_ENABLED
     try
     {
         if (udcName.empty())
@@ -171,7 +179,7 @@ void Input::connect()
                         entry("ERROR=%s", e.what()));
         return;
     }
-
+#endif
     if (!keyboardPath.empty())
     {
         keyboardFd =
@@ -209,7 +217,7 @@ void Input::disconnect()
         close(pointerFd);
         pointerFd = -1;
     }
-
+#ifndef NUVOTON_ENABLED
     try
     {
         hidUdcStream << "" << std::endl;
@@ -219,6 +227,7 @@ void Input::disconnect()
         log<level::ERR>("Failed to disconnect HID gadget",
                         entry("ERROR=%s", e.what()));
     }
+#endif
 }
 
 void Input::keyEvent(rfbBool down, rfbKeySym key, rfbClientPtr cl)

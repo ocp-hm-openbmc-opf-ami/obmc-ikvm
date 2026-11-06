@@ -20,6 +20,9 @@ install_data(
 )
 
 fs = import('fs')
+
+# Install socket unit for all platforms so Service.Manager can expose
+# socket attributes consistently.
 fs.copyfile(
     'misc/start-ipkvm.socket',
     install: true,
@@ -35,18 +38,23 @@ if get_option('dual_node').enabled()
     )
 endif
 
-# Install the Drop-in file only for single node (not dual node)
-if not get_option('dual_node').enabled()
-    fs.copyfile(
-        'misc/10_ExecStop_Session_Clear.conf',
-        install: true,
-        install_dir: dependency('systemd').get_variable('systemdsystemunitdir') / 'start-ipkvm.service.d',
-    )
-endif
-
-# Install Dummy-Client service
+# Install Dummy-Client service for all platforms: socket activation blocks
+# obmc-ikvm until the first connection, so the D-Bus screenshot/record
+# triggers need this to work without a KVM session being opened first.
 fs.copyfile(
     'misc/start-dummy-ipkvm-client.service',
     install: true,
     install_dir: dependency('systemd').get_variable('systemdsystemunitdir'),
 )
+
+# Install the Drop-in file only for single node (not dual node)
+if not get_option('dual_node').enabled()
+    fs.copyfile(
+        'misc/10_ExecStop_Session_Clear.conf',
+        install: true,
+        install_dir:
+            dependency('systemd').get_variable(
+                'systemdsystemunitdir')
+                /'start-ipkvm.service.d'
+    )
+endif
