@@ -42,18 +42,18 @@ static const char* mountsPath()
 #endif
 }
 
-const std::string ObjPath = "/xyz/openbmc_project/Kvm";
-const std::string ServiceName = "xyz.openbmc_project.Kvm";
-const std::string RecObjPath = "/xyz/openbmc_project/Kvm/VideoRecord";
+std::string ObjPath = "/xyz/openbmc_project/Kvm";
+std::string ServiceName = "xyz.openbmc_project.Kvm";
+std::string RecObjPath = "/xyz/openbmc_project/Kvm/VideoRecord";
 
-const std::string scrnshotInterface = "xyz.openbmc_project.Kvm.Screenshot";
-const std::string scrnRecInterface = "xyz.openbmc_project.Kvm.VideoRecord";
+std::string scrnshotInterface = "xyz.openbmc_project.Kvm.Screenshot";
+std::string scrnRecInterface = "xyz.openbmc_project.Kvm.VideoRecord";
 
-const std::string scrnRecTriggInterface =
+std::string scrnRecTriggInterface =
     "xyz.openbmc_project.Kvm.VideoRecord.TriggerSettings";
-const std::string scrnRecRmtStoreInterface =
+std::string scrnRecRmtStoreInterface =
     "xyz.openbmc_project.Kvm.VideoRecord.RemoteStorage";
-const std::string scrnRecPreEvntInterface =
+std::string scrnRecPreEvntInterface =
     "xyz.openbmc_project.Kvm.VideoRecord.PreEventRecording";
 
 json jsonData = nullptr;
@@ -187,6 +187,23 @@ bool isMountedFromRemote(const std::string& folderPath)
     }
 
     return false;
+}
+
+void configureDbusInstance(uint8_t instanceId)
+{
+    const std::string suffix = (instanceId == 1) ? "1" : "";
+    const std::string baseObjPath = "/xyz/openbmc_project/Kvm" + suffix;
+    const std::string baseInterface = "xyz.openbmc_project.Kvm" + suffix;
+
+    ObjPath = baseObjPath;
+    ServiceName = baseInterface;
+    RecObjPath = baseObjPath + "/VideoRecord";
+
+    scrnshotInterface = baseInterface + ".Screenshot";
+    scrnRecInterface = baseInterface + ".VideoRecord";
+    scrnRecTriggInterface = baseInterface + ".VideoRecord.TriggerSettings";
+    scrnRecRmtStoreInterface = baseInterface + ".VideoRecord.RemoteStorage";
+    scrnRecPreEvntInterface = baseInterface + ".VideoRecord.PreEventRecording";
 }
 
 int createMountDirectory(const std::string& path, int mode)
