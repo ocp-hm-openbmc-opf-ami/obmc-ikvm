@@ -16,6 +16,13 @@
 #include <chrono>
 #include <thread>
 
+#ifdef NUVOTON_ENABLED
+#include <jpeglib.h>
+
+#include <csetjmp>
+#include <cstdlib>
+#endif
+
 namespace ikvm
 {
 const char* DBUS_PROPERTIES_INTERFACE = "org.freedesktop.DBus.Properties";
@@ -622,5 +629,214 @@ void eventLogSupport(const std::string& msg)
                         entry("ERROR=%s", e.what()));
     }
 }
+
+#ifdef NUVOTON_ENABLED
+namespace
+{
+// setjmp target so a fatal libjpeg error returns false instead of exit().
+struct JpegErrorMgr
+{
+    struct jpeg_error_mgr pub;
+    jmp_buf setjmpBuffer;
+};
+
+void jpegErrorExit(j_common_ptr cinfo)
+{
+    JpegErrorMgr* err = reinterpret_cast<JpegErrorMgr*>(cinfo->err);
+    longjmp(err->setjmpBuffer, 1);
+}
+} // namespace
+
+bool rgb565ToJpeg(const uint8_t* rgb565, int width, int height,
+                  std::vector<uint8_t>& jpegOut, int quality)
+{
+    if (!rgb565 || width <= 0 || height <= 0)
+    {
+        return false;
+    }
+
+    jpeg_compress_struct cinfo;
+    JpegErrorMgr jerr;
+    unsigned char* outBuffer = nullptr;
+    unsigned long outSize = 0;
+    // Raw buffer (not std::vector): a libjpeg longjmp can't skip a C++
+    // destructor, so this is freed explicitly on every path.
+    JSAMPLE* row = nullptr;
+
+    cinfo.err = jpeg_std_error(&jerr.pub);
+    jerr.pub.error_exit = jpegErrorExit;
+
+    if (setjmp(jerr.setjmpBuffer))
+    {
+        // Reached on any fatal libjpeg error.
+        jpeg_destroy_compress(&cinfo);
+        free(row);
+        free(outBuffer);
+        return false;
+    }
+
+    jpeg_create_compress(&cinfo);
+    jpeg_mem_dest(&cinfo, &outBuffer, &outSize);
+
+    cinfo.image_width = static_cast<JDIMENSION>(width);
+    cinfo.image_height = static_cast<JDIMENSION>(height);
+    cinfo.input_components = 3;
+    cinfo.in_color_space = JCS_RGB;
+
+    jpeg_set_defaults(&cinfo);
+    jpeg_set_quality(&cinfo, quality, TRUE);
+    jpeg_start_compress(&cinfo, TRUE);
+
+    row = static_cast<JSAMPLE*>(malloc(static_cast<size_t>(width) * 3));
+    if (!row)
+    {
+        jpeg_destroy_compress(&cinfo);
+        free(outBuffer);
+        return false;
+    }
+
+    // Expand each RGB565 scanline to RGB888 on the fly for libjpeg.
+    const uint16_t* src = reinterpret_cast<const uint16_t*>(rgb565);
+    while (cinfo.next_scanline < cinfo.image_height)
+    {
+        const uint16_t* line = src + static_cast<size_t>(cinfo.next_scanline) *
+                                         static_cast<size_t>(width);
+        for (int x = 0; x < width; ++x)
+        {
+            uint16_t px = line[x];
+            uint8_t r5 = static_cast<uint8_t>((px >> 11) & 0x1F);
+            uint8_t g6 = static_cast<uint8_t>((px >> 5) & 0x3F);
+            uint8_t b5 = static_cast<uint8_t>(px & 0x1F);
+            row[x * 3 + 0] = static_cast<JSAMPLE>((r5 << 3) | (r5 >> 2));
+            row[x * 3 + 1] = static_cast<JSAMPLE>((g6 << 2) | (g6 >> 4));
+            row[x * 3 + 2] = static_cast<JSAMPLE>((b5 << 3) | (b5 >> 2));
+        }
+        jpeg_write_scanlines(&cinfo, &row, 1);
+    }
+
+    jpeg_finish_compress(&cinfo);
+
+    bool ok = (outBuffer != nullptr && outSize > 0);
+    if (ok)
+    {
+        jpegOut.assign(outBuffer, outBuffer + outSize);
+    }
+
+    jpeg_destroy_compress(&cinfo);
+    free(row);
+    free(outBuffer);
+    return ok;
+}
+
+bool jpegToRgb565(const uint8_t* jpeg, size_t jpegSize, int width, int height,
+                  std::vector<uint8_t>& rgb565Out)
+{
+    if (!jpeg || jpegSize == 0 || width <= 0 || height <= 0)
+    {
+        return false;
+    }
+
+    jpeg_decompress_struct cinfo;
+    JpegErrorMgr jerr;
+    // Raw buffer (not std::vector): a libjpeg longjmp can't skip a C++
+    // destructor, so this is freed explicitly on every path.
+    JSAMPLE* row = nullptr;
+    std::vector<uint8_t> rgb888; // native-size decode, resampled below
+
+    cinfo.err = jpeg_std_error(&jerr.pub);
+    jerr.pub.error_exit = jpegErrorExit;
+
+    if (setjmp(jerr.setjmpBuffer))
+    {
+        // Reached on any fatal libjpeg error.
+        jpeg_destroy_decompress(&cinfo);
+        free(row);
+        return false;
+    }
+
+    jpeg_create_decompress(&cinfo);
+    jpeg_mem_src(&cinfo, jpeg, static_cast<unsigned long>(jpegSize));
+
+    if (jpeg_read_header(&cinfo, TRUE) != JPEG_HEADER_OK)
+    {
+        jpeg_destroy_decompress(&cinfo);
+        return false;
+    }
+
+    cinfo.out_color_space = JCS_RGB;
+    jpeg_start_decompress(&cinfo);
+
+    int srcWidth = static_cast<int>(cinfo.output_width);
+    int srcHeight = static_cast<int>(cinfo.output_height);
+    if (srcWidth <= 0 || srcHeight <= 0 || cinfo.output_components != 3)
+    {
+        jpeg_abort_decompress(&cinfo);
+        jpeg_destroy_decompress(&cinfo);
+        return false;
+    }
+
+    row = static_cast<JSAMPLE*>(malloc(static_cast<size_t>(srcWidth) * 3));
+    if (!row)
+    {
+        jpeg_destroy_decompress(&cinfo);
+        return false;
+    }
+
+    rgb888.resize(
+        static_cast<size_t>(srcWidth) * static_cast<size_t>(srcHeight) * 3);
+
+    while (cinfo.output_scanline < cinfo.output_height)
+    {
+        JDIMENSION scanline = cinfo.output_scanline;
+        jpeg_read_scanlines(&cinfo, &row, 1);
+        size_t destOffset =
+            static_cast<size_t>(scanline) * static_cast<size_t>(srcWidth) * 3;
+        // Explicit bound (redundant with output_height == srcHeight, but
+        // keeps this call self-evidently safe and logs instead of silently
+        // corrupting/skip if that assumption is ever violated).
+        if (destOffset + static_cast<size_t>(srcWidth) * 3 > rgb888.size())
+        {
+            log<level::ERR>("JPEG scanline write out of bounds during decode");
+            break;
+        }
+        memcpy(rgb888.data() + destOffset, row,
+               static_cast<size_t>(srcWidth) * 3);
+    }
+
+    jpeg_finish_decompress(&cinfo);
+    jpeg_destroy_decompress(&cinfo);
+    free(row);
+    row = nullptr;
+
+    // Nearest-neighbor resample to the target (video) resolution -- a
+    // static placeholder doesn't need high-quality scaling, and this
+    // avoids requiring the asset to exactly match the live resolution.
+    rgb565Out.resize(static_cast<size_t>(width) * static_cast<size_t>(height) *
+                     sizeof(uint16_t));
+    uint16_t* dst = reinterpret_cast<uint16_t*>(rgb565Out.data());
+
+    for (int y = 0; y < height; ++y)
+    {
+        int srcY = (y * srcHeight) / height;
+        if (srcY >= srcHeight)
+            srcY = srcHeight - 1;
+        const uint8_t* srcRow =
+            rgb888.data() + static_cast<size_t>(srcY) * srcWidth * 3;
+        uint16_t* dstRow = dst + static_cast<size_t>(y) * width;
+
+        for (int x = 0; x < width; ++x)
+        {
+            int srcX = (x * srcWidth) / width;
+            if (srcX >= srcWidth)
+                srcX = srcWidth - 1;
+            const uint8_t* px = srcRow + static_cast<size_t>(srcX) * 3;
+            dstRow[x] = static_cast<uint16_t>(
+                ((px[0] >> 3) << 11) | ((px[1] >> 2) << 5) | (px[2] >> 3));
+        }
+    }
+
+    return true;
+}
+#endif // NUVOTON_ENABLED
 
 } // namespace ikvm

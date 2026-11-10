@@ -1,6 +1,35 @@
 #!/bin/sh
 
-if [ "$2" = "1" ]; then
+# Detect ci_hdrc.* devices and set NUVOTON_ENABLED flag
+DEVICE_PATH="/sys/bus/platform/devices"
+
+if ls "${DEVICE_PATH}"/ci_hdrc.* >/dev/null 2>&1; then
+    NUVOTON_ENABLED=1
+    echo "NUVOTON_ENABLED: ci_hdrc devices detected" >&2
+else
+    NUVOTON_ENABLED=0
+    echo "NUVOTON_ENABLED: not set, using default configuration" >&2
+fi
+
+export NUVOTON_ENABLED
+
+if [ "$NUVOTON_ENABLED" = "1" ]; then
+    hid_conf_directory="/sys/kernel/config/usb_gadget/obmc_hid"
+    version_above_5(){
+      MAJOR_VERSION=$(uname -r | awk -F '.' '{print $1}')
+      if [ $MAJOR_VERSION -ge 6 ]  ; then
+        return 0
+      else
+        return 1
+      fi
+    }
+
+    dev_name="f0830000.udc"
+    if version_above_5
+    then
+      dev_name="ci_hdrc.0"
+    fi
+elif [ "$2" = "1" ]; then
     # For AST2700 dual nodes - Node 1
     hid_conf_directory="/sys/kernel/config/usb_gadget/obmc_hid1"
     # Check for Venice platform first, then EVB
@@ -38,7 +67,11 @@ create_hid() {
     mkdir strings/0x409
 
     echo "OpenBMC" > strings/0x409/manufacturer
+if [ "$NUVOTON_ENABLED" = "1" ]; then
+    echo "virtual_input" > strings/0x409/product
+else
     echo "Virtual Keyboard and Mouse" > strings/0x409/product
+fi
     echo "OBMC0001" > strings/0x409/serialnumber
 
     # Create HID keyboard function
@@ -145,6 +178,9 @@ create_hid() {
 }
 
 connect_hid() {
+    if [ "$NUVOTON_ENABLED" = "1" ]; then
+        echo "${dev_name}" > UDC
+    else
     if ! grep -q "${DEV_NAME}:p" UDC; then
         i=0
         num_ports=5
@@ -158,13 +194,24 @@ connect_hid() {
         done
         echo "${DEV_NAME}:p${port}" > UDC
     fi
+  fi
 }
 
 disconnect_hid() {
+    if [ "$NUVOTON_ENABLED" = "1" ]; then
+        if grep -q "${dev_name}" UDC; then
+            echo "" > UDC
+        fi
+    else
     if grep -q "${DEV_NAME}:p" UDC; then
         echo "" > UDC
     fi
+    fi
 }
+if [ "$NUVOTON_ENABLED" = "1" ]; then
+
+original_directory="$(pwd)"
+fi
 
 if [ ! -e "${hid_conf_directory}" ]; then
     create_hid
@@ -179,4 +226,7 @@ elif [ "$1" = "disconnect" ]; then
 else
     echo >&2 "Invalid option: $1. Use 'connect' or 'disconnect'."
     exit 1
+fi
+if [ "$NUVOTON_ENABLED" = "1" ]; then
+cd "${original_directory}"
 fi

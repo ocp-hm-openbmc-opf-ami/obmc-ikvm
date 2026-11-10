@@ -1,5 +1,7 @@
 #include "ikvm_video.hpp"
 
+#include "npcm-video.h"
+
 #include <err.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -18,25 +20,40 @@
 #include <phosphor-logging/log.hpp>
 #include <xyz/openbmc_project/Common/Device/error.hpp>
 #include <xyz/openbmc_project/Common/File/error.hpp>
-
+#ifndef NUVOTON_ENABLED
 #define V4L2_PIX_FMT_FLAG_PARTIAL_JPG 0x00000004
 #define DEFAULT_WIDTH 800
 #define DEFAULT_HEIGHT 600
-
+#endif
 namespace ikvm
 {
+#ifdef NUVOTON_ENABLED
+const int Video::bitsPerSample(5);
+const int Video::bytesPerPixel(2);
+const int Video::samplesPerPixel(1);
+#else
 const int Video::bitsPerSample(8);
 const int Video::bytesPerPixel(4);
 const int Video::samplesPerPixel(3);
+#endif
 
 using namespace phosphor::logging;
 using namespace sdbusplus::xyz::openbmc_project::Common::File::Error;
 using namespace sdbusplus::xyz::openbmc_project::Common::Device::Error;
-
+#ifdef NUVOTON_ENABLED
+Video::Video(const std::string& p, Input& input, int fr, int sub) :
+    resizeAfterOpen(false), timingsError(false), fd(-1), frameRate(fr),
+    lastFrameIndex(-1), height(600), width(800), subSampling(sub), quality(4),
+    input(input), format(0), originalFormat(0), path(p),
+    pixelformat(V4L2_PIX_FMT_RGB565), pixelFormat(V4L2_PIX_FMT_RGB565),
+    wantedPixelFormat(V4L2_PIX_FMT_RGB565),
+    curCaptureMode(V4L2_NPCM_CAPTURE_MODE_COMPLETE)
+#else
 Video::Video(const std::string& p, Input& input, int fr, int sub, int fmt) :
     resizeAfterOpen(false), timingsError(false), fd(-1), frameRate(fr),
     height(600), width(800), subSampling(sub), quality(4), input(input),
     format(fmt), originalFormat(fmt), path(p), pixelformat(V4L2_PIX_FMT_JPEG)
+#endif
 {}
 
 Video::~Video()
@@ -44,6 +61,111 @@ Video::~Video()
     stop();
 }
 
+void Video::setCaptureMode(bool completeFrame)
+{
+    int rc(0);
+    v4l2_control control;
+
+    if (fd < 0)
+    {
+        return;
+    }
+
+    control.value = completeFrame ? V4L2_NPCM_CAPTURE_MODE_COMPLETE
+                                  : V4L2_NPCM_CAPTURE_MODE_DIFF;
+
+    if (control.value == curCaptureMode)
+    {
+        return;
+    }
+
+    control.id = V4L2_CID_NPCM_CAPTURE_MODE;
+
+    rc = ioctl(fd, VIDIOC_S_CTRL, &control);
+    if (rc < 0)
+    {
+        log<level::ERR>("Failed to set control",
+                        entry("ERROR=%s", strerror(errno)));
+    }
+    else
+    {
+        curCaptureMode = control.value;
+    }
+}
+
+unsigned int Video::getRectCount()
+{
+    int rc(0);
+    v4l2_control control;
+
+    if (fd < 0)
+    {
+        return 0;
+    }
+
+    control.id = V4L2_CID_NPCM_RECT_COUNT;
+
+    rc = ioctl(fd, VIDIOC_G_CTRL, &control);
+    if (rc < 0)
+    {
+        log<level::ERR>("Failed to get control",
+                        entry("ERROR=%s", strerror(errno)));
+
+        return 0;
+    }
+
+    return control.value;
+}
+#ifdef NUVOTON_ENABLED
+long long Video::streamAgeMs() const
+{
+    if (fd < 0)
+    {
+        return 0;
+    }
+
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now() - streamStartedAt)
+        .count();
+}
+
+void Video::refreshTimings(bool dropFrames)
+{
+    v4l2_dv_timings timings;
+
+    if (fd < 0)
+    {
+        return;
+    }
+
+    // Only a timings query makes the driver re-program the DVO delay, using
+    // the horizontal active time the VCD measured after its first frame.
+    memset(&timings, 0, sizeof(v4l2_dv_timings));
+    if (ioctl(fd, VIDIOC_QUERY_DV_TIMINGS, &timings) < 0)
+    {
+        log<level::WARNING>("Failed to query timings",
+                            entry("ERROR=%s", strerror(errno)));
+        return;
+    }
+
+    if (dropFrames)
+    {
+        lastFrameIndex = -1;
+        framesToSkip = 3;
+    }
+}
+#endif
+#ifdef NUVOTON_ENABLED
+char* Video::getData()
+{
+    if (lastFrameIndex >= 0)
+    {
+        return (char*)buffers[lastFrameIndex].data;
+    }
+
+    return nullptr;
+}
+#else
 char* Video::getData()
 {
     if (buffersDone.empty())
@@ -53,7 +175,7 @@ char* Video::getData()
 
     return (char*)buffers[buffersDone.front()].data;
 }
-
+#endif
 char* Video::getData(unsigned int i)
 {
     if (i >= buffers.size())
@@ -70,16 +192,18 @@ void Video::getFrame()
     v4l2_buffer buf;
     fd_set fds;
     timeval tv;
+#ifndef NUVOTON_ENABLED
     v4l2_selection comp = {.type = V4L2_BUF_TYPE_VIDEO_CAPTURE,
                            .target = V4L2_SEL_TGT_CROP_DEFAULT};
 
-    if (fd < 0)
+    // Don't get more new frames until we run out of previous ones
+    if (!buffersDone.empty())
     {
         return;
     }
+#endif
 
-    // Don't get more new frames until we run out of previous ones
-    if (!buffersDone.empty())
+    if (fd < 0)
     {
         return;
     }
@@ -112,6 +236,20 @@ void Video::getFrame()
 
                 if (!(buf.flags & V4L2_BUF_FLAG_ERROR))
                 {
+#ifdef NUVOTON_ENABLED
+                    if (framesToSkip > 0)
+                    {
+                        // Left unqueued here; the requeue loop below returns
+                        // it to the driver.
+                        --framesToSkip;
+                        continue;
+                    }
+
+                    lastFrameIndex = buf.index;
+                    buffers[lastFrameIndex].payload = buf.bytesused;
+                    buffers[lastFrameIndex].sequence = buf.sequence;
+                    break;
+#else
                     buffers[buf.index].payload = buf.bytesused;
                     buffers[buf.index].sequence = buf.sequence;
                     if (format == 2)
@@ -129,19 +267,50 @@ void Video::getFrame()
                         buffers[buf.index].box = comp.r;
                     }
                     buffersDone.push_back(buf.index);
+#endif
                 }
                 else
                 {
                     buffers[buf.index].payload = 0;
+#ifndef NUVOTON_ENABLED
                     qbuf(buf.index);
+#endif
                 }
             }
         } while (rc >= 0);
     }
 
     fcntl(fd, F_SETFL, fd_flags);
-}
+#ifdef NUVOTON_ENABLED
+    for (unsigned int i = 0; i < buffers.size(); ++i)
+    {
+        if (i == (unsigned int)lastFrameIndex)
+        {
+            continue;
+        }
 
+        if (!buffers[i].queued)
+        {
+            memset(&buf, 0, sizeof(v4l2_buffer));
+            buf.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+            buf.memory = V4L2_MEMORY_MMAP;
+            buf.index = i;
+
+            rc = ioctl(fd, VIDIOC_QBUF, &buf);
+            if (rc)
+            {
+                log<level::ERR>("Failed to queue buffer",
+                                entry("ERROR=%s", strerror(errno)));
+            }
+            else
+            {
+                buffers[i].queued = true;
+            }
+        }
+    }
+#endif
+}
+#ifndef NUVOTON_ENABLED
 void Video::qbuf(int i)
 {
     int rc;
@@ -177,12 +346,16 @@ void Video::releaseFrames()
         qbuf(i);
     }
 }
+#endif
 
 bool Video::needsResize()
 {
     int rc;
     v4l2_dv_timings timings;
-
+#ifdef NUVOTON_ENABLED
+    int fd_flags;
+    v4l2_event evt;
+#endif
     if (fd < 0)
     {
         return false;
@@ -235,6 +408,34 @@ bool Video::needsResize()
                                 entry("ERROR=%s", e.what()));
             }
         }
+#ifdef NUVOTON_ENABLED
+        lastFrameIndex = -1;
+        return true;
+    }
+
+    memset(&evt, 0, sizeof(v4l2_event));
+
+    // Switch to non-blocking mode for DQEVENT
+    fd_flags = fcntl(fd, F_GETFL);
+    fcntl(fd, F_SETFL, fd_flags | O_NONBLOCK);
+
+    rc = ioctl(fd, VIDIOC_DQEVENT, &evt);
+    fcntl(fd, F_SETFL, fd_flags);
+
+    if (!rc)
+    {
+        if (evt.type == V4L2_EVENT_SOURCE_CHANGE &&
+            (evt.u.src_change.changes & V4L2_EVENT_SRC_CH_RESOLUTION))
+        {
+            rfbLog("Get V4L2_EVENT_SRC_CH_RESOLUTION\n");
+            return true;
+        }
+    }
+
+    return false;
+}
+
+#else
 
         buffersDone.clear();
         return true;
@@ -242,6 +443,7 @@ bool Video::needsResize()
 
     return false;
 }
+#endif
 
 void Video::resize()
 {
@@ -493,6 +695,13 @@ void Video::resize()
                             entry("ERROR=%s", e.what()));
         }
     }
+#ifdef NUVOTON_ENABLED
+    else
+    {
+        framesToSkip = 3;
+        streamStartedAt = std::chrono::steady_clock::now();
+    }
+#endif
 }
 
 void Video::start()
@@ -503,12 +712,21 @@ void Video::start()
     v4l2_capability cap;
     v4l2_format fmt;
     v4l2_streamparm sparm;
+#ifndef NUVOTON_ENABLED
     v4l2_control ctrl;
+#endif
+#ifdef NUVOTON_ENABLED
+    v4l2_event_subscription sub;
+#endif
 
     if (fd >= 0)
     {
         return;
     }
+
+#ifdef NUVOTON_ENABLED
+    input.sendWakeupPacket();
+#endif
 
     fd = open(path.c_str(), O_RDWR);
     if (fd < 0)
@@ -570,6 +788,37 @@ void Video::start()
 
     memset(&fmt, 0, sizeof(v4l2_format));
     fmt.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
+
+#ifdef NUVOTON_ENABLED
+
+    fmt.fmt.pix.pixelformat = wantedPixelFormat;
+    // The no-signal restart loop reopens the device many times per second;
+    // keep these per-restart lines out of the journal while it runs.
+    if (!timingsError)
+    {
+        rfbLog("Wanted pixelformat fourcc = %x\n", wantedPixelFormat);
+    }
+
+    rc = ioctl(fd, VIDIOC_S_FMT, &fmt);
+    if (rc < 0)
+    {
+        log<level::ERR>("Failed to set format",
+                        entry("ERROR=%s", strerror(errno)));
+    }
+
+    rc = ioctl(fd, VIDIOC_G_FMT, &fmt);
+    if (rc < 0)
+    {
+        log<level::ERR>("Failed to query video device format",
+                        entry("ERROR=%s", strerror(errno)));
+        elog<ReadFailure>(
+            xyz::openbmc_project::Common::Device::ReadFailure::CALLOUT_ERRNO(
+                errno),
+            xyz::openbmc_project::Common::Device::ReadFailure::
+                CALLOUT_DEVICE_PATH(path.c_str()));
+    }
+
+#else
     rc = ioctl(fd, VIDIOC_G_FMT, &fmt);
     if (rc < 0)
     {
@@ -619,18 +868,19 @@ void Video::start()
                             entry("ERROR=%s", e.what()));
         }
     }
-
+#endif
     memset(&sparm, 0, sizeof(v4l2_streamparm));
     sparm.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
     sparm.parm.capture.timeperframe.numerator = 1;
     sparm.parm.capture.timeperframe.denominator = frameRate;
     rc = ioctl(fd, VIDIOC_S_PARM, &sparm);
-    if (rc < 0)
+    if (rc < 0 && !timingsError)
     {
         log<level::WARNING>("Failed to set video device frame rate",
                             entry("ERROR=%s", strerror(errno)));
     }
 
+#ifndef NUVOTON_ENABLED
     ctrl.id = V4L2_CID_JPEG_COMPRESSION_QUALITY;
     ctrl.value = quality;
     rc = ioctl(fd, VIDIOC_S_CTRL, &ctrl);
@@ -649,7 +899,9 @@ void Video::start()
         log<level::WARNING>("Failed to set video jpeg subsampling",
                             entry("ERROR=%s", strerror(errno)));
     }
+#endif
 
+#ifndef NUVOTON_ENABLED
     // Updating the width and height according to the power-off or no-signal JPG
     // image
     if (getSignalStatus() == V4L2_IN_ST_NO_SIGNAL)
@@ -669,9 +921,49 @@ void Video::start()
         log<level::ERR>("Pixel Format not supported",
                         entry("PIXELFORMAT=%d", pixelformat));
     }
+#else
+
+    // Don't trust the driver's reported width/height while there's no
+    // signal (e.g. host powered off) -- it can report a degenerate size
+    // (seen: 1x240), which would otherwise resize the live RFB screen to
+    // something broken. Keep the last known-good resolution instead; the
+    // no-signal placeholder in sendFrame() already indicates the loss.
+    if (getSignalStatus() == V4L2_IN_ST_NO_SIGNAL)
+    {
+        height = oldHeight;
+        width = oldWidth;
+    }
+    else
+    {
+        height = fmt.fmt.pix.height;
+        width = fmt.fmt.pix.width;
+    }
+
+    pixelFormat = fmt.fmt.pix.pixelformat;
+    if (!timingsError)
+    {
+        rfbLog("Actual pixelformat fourcc = %x\n", pixelFormat);
+    }
+
+    memset(&sub, 0, sizeof(v4l2_event_subscription));
+    sub.type = V4L2_EVENT_SOURCE_CHANGE;
+
+    rc = ioctl(fd, VIDIOC_SUBSCRIBE_EVENT, &sub);
+    if (rc < 0)
+    {
+        log<level::WARNING>("Failed to subscribe event",
+                            entry("ERROR=%s", strerror(errno)));
+    }
+#endif
 
     resize();
 
+#ifdef NUVOTON_ENABLED
+    if (oldHeight != height || oldWidth != width)
+    {
+        resizeAfterOpen = true;
+    }
+#else
     if (isNewClient || getSignalStatus() == V4L2_IN_ST_NO_SIGNAL)
     {
         if (oldHeight != height || oldWidth != width)
@@ -679,6 +971,7 @@ void Video::start()
             resizeAfterOpen = true;
         }
     }
+#endif
 }
 
 void Video::stop()
@@ -686,14 +979,29 @@ void Video::stop()
     int rc;
     unsigned int i;
     v4l2_buf_type type(V4L2_BUF_TYPE_VIDEO_CAPTURE);
+#ifdef NUVOTON_ENABLED
+    v4l2_event_subscription sub;
+#endif
 
     if (fd < 0)
     {
         return;
     }
+#ifdef NUVOTON_ENABLED
+    lastFrameIndex = -1;
+    memset(&sub, 0, sizeof(v4l2_event_subscription));
+    sub.type = V4L2_EVENT_SOURCE_CHANGE;
 
+    rc = ioctl(fd, VIDIOC_UNSUBSCRIBE_EVENT, &sub);
+    if (rc < 0)
+    {
+        log<level::WARNING>("Failed to unsubscribe event",
+                            entry("ERROR=%s", strerror(errno)));
+    }
+#else
     buffersDone.clear();
     resizeAfterOpen = false;
+#endif
 
     rc = ioctl(fd, VIDIOC_STREAMOFF, &type);
     if (rc)

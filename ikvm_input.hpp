@@ -47,6 +47,7 @@ constexpr int HOST_LED_DRAIN_MAX = 8;
 class Input
 {
   public:
+#ifndef NUVOTON_ENABLED
     /*
      * @brief Constructs Input object
      *
@@ -56,6 +57,15 @@ class Input
      */
     Input(const std::string& kbdPath, const std::string& ptrPath,
           const std::string& udc);
+#else
+    /*
+     * @brief Constructs Input object
+     *
+     * @param[in] kbdPath - Path to the USB keyboard device
+     * @param[in] ptrPath - Path to the USB mouse device
+     */
+    Input(const std::string& kbdPath, const std::string& ptrPath);
+#endif
     ~Input();
     Input(const Input&) = default;
     Input& operator=(const Input&) = default;
@@ -149,8 +159,13 @@ class Input
         "/sys/kernel/config/usb_gadget/obmc_hid1/UDC";
 #endif
     /* @brief Path to the USB virtual hub */
+#ifdef NUVOTON_ENABLED
+    static constexpr const char* usbVirtualHubPath =
+        "/sys/bus/platform/devices/f0830000.udc";
+#else
     static constexpr const char* usbVirtualHubPath =
         "/sys/bus/platform/devices/1e6a0000.usb-vhub";
+#endif
     /* @brief Path to the AST2700 A0 and A1 USB virtual hub */
     static constexpr const char* usbVirtualHubPath2700A0 =
         "/sys/bus/platform/devices/12011000.usb-vhub";
