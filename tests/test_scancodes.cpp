@@ -159,6 +159,24 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Values(Case{XK_Intlbackslash, USBHID_KEY_INTLBACKSLASH},
                       Case{XK_Menu, USBHID_MENU}));
 
+INSTANTIATE_TEST_SUITE_P(
+    JisImeKeys, KeyToScancodeParam,
+    ::testing::Values(Case{XK_Hiragana_Katakana, USBHID_KEY_INTL2_KANA},
+                      Case{XK_Henkan, USBHID_KEY_INTL4_HENKAN},
+                      Case{XK_Muhenkan, USBHID_KEY_INTL5_MUHENKAN},
+                      Case{XK_Zenkaku_Hankaku,
+                           USBHID_KEY_LANG5_ZENKAKUHANKAKU}));
+
+INSTANTIATE_TEST_SUITE_P(
+    JisRoKey, KeyToScancodeParam,
+    ::testing::Values(Case{XK_Ro_backslash, USBHID_KEY_INTL1_RO},
+                      Case{XK_Ro_underscore, USBHID_KEY_INTL1_RO}));
+
+INSTANTIATE_TEST_SUITE_P(
+    JisYenKey, KeyToScancodeParam,
+    ::testing::Values(Case{XK_Yen_sign, USBHID_KEY_INTL3_YEN},
+                      Case{XK_Yen_bar, USBHID_KEY_INTL3_YEN}));
+
 TEST(UnknownKeys, KeyToScancode_UnmappedKey_ReturnsZero)
 {
     EXPECT_EQ(ikvm::Input::testKeyToScancode(XK_F13), 0);

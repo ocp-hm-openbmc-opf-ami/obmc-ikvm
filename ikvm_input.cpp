@@ -687,6 +687,26 @@ uint8_t Input::keyToScancode(rfbKeySym key)
             case XK_Menu:
                 scancode = USBHID_MENU;
                 break;
+            case XK_Hiragana_Katakana:
+                scancode = USBHID_KEY_INTL2_KANA;
+                break;
+            case XK_Henkan:
+                scancode = USBHID_KEY_INTL4_HENKAN;
+                break;
+            case XK_Muhenkan:
+                scancode = USBHID_KEY_INTL5_MUHENKAN;
+                break;
+            case XK_Zenkaku_Hankaku:
+                scancode = USBHID_KEY_LANG5_ZENKAKUHANKAKU;
+                break;
+            case XK_Ro_backslash:
+            case XK_Ro_underscore:
+                scancode = USBHID_KEY_INTL1_RO;
+                break;
+            case XK_Yen_sign:
+            case XK_Yen_bar:
+                scancode = USBHID_KEY_INTL3_YEN;
+                break;
         }
     }
 
