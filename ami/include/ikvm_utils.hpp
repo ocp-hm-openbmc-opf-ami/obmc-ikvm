@@ -90,17 +90,17 @@ using namespace phosphor::logging;
 
 extern const char* DBUS_PROPERTIES_INTERFACE;
 /*@brief common objectpath for kvm dbus interface */
-extern const std::string kvmObjPath;
-extern const std::string videoRecObjPath;
+extern std::string kvmObjPath;
+extern std::string videoRecObjPath;
 /*@brief  well-known name for kvm service */
-extern const std::string kvmServiceName;
+extern std::string kvmServiceName;
 /*@brief screenshot interface name */
-extern const std::string scrnshotInterface;
+extern std::string scrnshotInterface;
 
 /*@brief KVM Dbus Details */
-extern const std::string videoRecInterface;
-extern const std::string remoteStorageInterface;
-extern const std::string prEventInterface;
+extern std::string videoRecInterface;
+extern std::string remoteStorageInterface;
+extern std::string prEventInterface;
 
 /*@brief required parameter for BSOD monitor */
 extern const std::string bsodObjPath;
@@ -114,8 +114,8 @@ extern std::atomic<bool> scrnshotFlag;
 extern std::atomic<bool> InitFlag;
 
 /*@brief Screenshot store paths*/
-extern const std::string bsodAsJpeg;
-extern const std::string bsodDir;
+extern std::string bsodAsJpeg;
+extern std::string bsodDir;
 
 /*@brief pointer to Screenshot interface */
 extern std::shared_ptr<sdbusplus::asio::dbus_interface> kvmScrnshotIface;
@@ -135,7 +135,7 @@ extern const std::string smgrWebIface;
 
 /*@brief service manager DBus- details*/
 extern const std::string serviceMgrService;
-extern const std::string serviceMgrKvmObjPath;
+extern std::string serviceMgrKvmObjPath;
 extern const std::string serviceMgrIface;
 
 using sessionInfo =

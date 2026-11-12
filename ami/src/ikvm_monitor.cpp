@@ -33,9 +33,7 @@ void Monitor::initialize(
     matchers.emplace_back(sessionMonitor(connection));
     matchers.emplace_back(sessionTimeout(connection));
     matchers.emplace_back(powerStatMonitor(connection));
-#ifndef MULTI_HOST_DEFAULT_MODE
     matchers.emplace_back(monitoringKvmStatus(connection));
-#endif
     matchers.emplace_back(videoRecordMonitor(connection));
 }
 

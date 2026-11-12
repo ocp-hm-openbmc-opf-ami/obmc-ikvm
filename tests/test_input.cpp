@@ -587,6 +587,14 @@ TEST(InputKeyToScancodeTest, SwitchCaseKeys_MapToExpectedScancodes)
         {XK_KP_Divide, USBHID_KEY_KP_DIVIDE},
         {XK_KP_0, USBHID_KEY_KP_0},
         {XK_Intlbackslash, USBHID_KEY_INTLBACKSLASH},
+        {XK_Henkan, USBHID_KEY_INTL4_HENKAN},
+        {XK_Muhenkan, USBHID_KEY_INTL5_MUHENKAN},
+        {XK_Hiragana_Katakana, USBHID_KEY_INTL2_KANA},
+        {XK_Zenkaku_Hankaku, USBHID_KEY_LANG5_ZENKAKUHANKAKU},
+        {XK_Ro_backslash, USBHID_KEY_INTL1_RO},
+        {XK_Ro_underscore, USBHID_KEY_INTL1_RO},
+        {XK_Yen_sign, USBHID_KEY_INTL3_YEN},
+        {XK_Yen_bar, USBHID_KEY_INTL3_YEN},
         {XK_Menu, USBHID_MENU},
     };
 

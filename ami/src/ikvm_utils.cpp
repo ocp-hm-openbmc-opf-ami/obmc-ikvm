@@ -30,28 +30,27 @@ const char* DBUS_PROPERTIES_INTERFACE = "org.freedesktop.DBus.Properties";
 std::atomic<bool> scrnshotFlag{false};
 std::atomic<bool> InitFlag{true};
 
-const std::string kvmObjPath = "/xyz/openbmc_project/Kvm";
-const std::string kvmServiceName = "xyz.openbmc_project.Kvm";
-const std::string videoRecObjPath = "/xyz/openbmc_project/Kvm/VideoRecord";
+std::string kvmObjPath = "/xyz/openbmc_project/Kvm";
+std::string kvmServiceName = "xyz.openbmc_project.Kvm";
+std::string videoRecObjPath = "/xyz/openbmc_project/Kvm/VideoRecord";
 
-const std::string scrnshotInterface = "xyz.openbmc_project.Kvm.Screenshot";
-const std::string videoRecInterface = "xyz.openbmc_project.Kvm.VideoRecord";
-const std::string remoteStorageInterface =
-    "xyz.openbmc_project.Kvm.VideoRecord";
+std::string scrnshotInterface = "xyz.openbmc_project.Kvm.Screenshot";
+std::string videoRecInterface = "xyz.openbmc_project.Kvm.VideoRecord";
+std::string remoteStorageInterface = "xyz.openbmc_project.Kvm.VideoRecord";
 
-const std::string scrnRecTriggInterface =
+std::string scrnRecTriggInterface =
     "xyz.openbmc_project.Kvm.VideoRecord.TriggerSettings";
-const std::string scrnRecRmtStoreInterface =
+std::string scrnRecRmtStoreInterface =
     "xyz.openbmc_project.Kvm.VideoRecord.RemoteStorage";
-const std::string scrnRecPreEvntInterface =
+std::string scrnRecPreEvntInterface =
     "xyz.openbmc_project.Kvm.VideoRecord.PreEventRecording";
 
 const std::string bsodObjPath = "/xyz/openbmc_project/sensors/os/";
 const std::string bsodTarget = "/xyz/openbmc_project/sensors/os";
 const std::string bsodSennType = "xyz.openbmc_project.Sensor.State";
 
-const std::string bsodAsJpeg = "/etc/bsod/screenShotBSOD.jpeg";
-const std::string bsodDir = "/etc/bsod";
+std::string bsodAsJpeg = "/etc/bsod/screenShotBSOD.jpeg";
+std::string bsodDir = "/etc/bsod";
 
 std::shared_ptr<sdbusplus::asio::dbus_interface> kvmScrnshotIface = nullptr;
 std::shared_ptr<sdbusplus::asio::dbus_interface> kvmScrnRecIface = nullptr;
@@ -68,7 +67,7 @@ const std::string smgrWebIface =
 
 const std::string serviceMgrService =
     "xyz.openbmc_project.Control.Service.Manager";
-const std::string serviceMgrKvmObjPath =
+std::string serviceMgrKvmObjPath =
     "/xyz/openbmc_project/control/service/start_2dipkvm";
 const std::string serviceMgrIface =
     "xyz.openbmc_project.Control.Service.Attributes";
@@ -313,6 +312,27 @@ void detectKvmInstance(const std::string& videoPath)
 {
     videoDevicePath = videoPath;
 
+    const std::string suffix = (videoPath == "/dev/video1") ? "1" : "";
+    const std::string baseObjPath = "/xyz/openbmc_project/Kvm" + suffix;
+    const std::string baseInterface = "xyz.openbmc_project.Kvm" + suffix;
+
+    kvmObjPath = baseObjPath;
+    kvmServiceName = baseInterface;
+    videoRecObjPath = baseObjPath + "/VideoRecord";
+
+    scrnshotInterface = baseInterface + ".Screenshot";
+    videoRecInterface = baseInterface + ".VideoRecord";
+    remoteStorageInterface = baseInterface + ".VideoRecord";
+    scrnRecTriggInterface = baseInterface + ".VideoRecord.TriggerSettings";
+    scrnRecRmtStoreInterface = baseInterface + ".VideoRecord.RemoteStorage";
+    scrnRecPreEvntInterface = baseInterface + ".VideoRecord.PreEventRecording";
+
+    bsodDir = "/etc/bsod" + suffix;
+    bsodAsJpeg = bsodDir + "/screenShotBSOD.jpeg";
+    // Service manager object path differs per instance
+    serviceMgrKvmObjPath =
+        "/xyz/openbmc_project/control/service/start_2dipkvm" + suffix;
+
 #ifdef MULTI_HOST_DEFAULT_MODE
     // Dual-node: try chassis1/chassis2, fallback to chassis0
     if (videoPath == "/dev/video1")
@@ -349,7 +369,7 @@ bool isDir(const std::string& path)
     {
         if (!(fs::is_directory(path.c_str())))
         {
-            fs::create_directory(path.c_str());
+            fs::create_directories(path.c_str());
         }
     }
     catch (const std::exception& e)

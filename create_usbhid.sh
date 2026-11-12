@@ -108,13 +108,17 @@ fi
     #  0x95, 0x06, //   REPORT_COUNT (6)
     #  0x75, 0x08, //   REPORT_SIZE (8)
     #  0x15, 0x00, //   LOGICAL_MINIMUM (0)
-    #  0x25, 0x65, //   LOGICAL_MAXIMUM (101)
+    #  0x25, 0x98, //   LOGICAL_MAXIMUM (152) -- covers the full JIS
+    #                 International1-9/LANG1-9 Usage ID family (0x87-0x98,
+    #                 USB HID Usage Tables), not just the 6 of 18 currently
+    #                 used, so a future key in that same family doesn't
+    #                 need this descriptor revisited again
     #  0x05, 0x07, //   USAGE_PAGE (Keyboard)
     #  0x19, 0x00, //   USAGE_MINIMUM (Reserved (no event indicated))
-    #  0x29, 0x65, //   USAGE_MAXIMUM (Keyboard Application)
+    #  0x29, 0x98, //   USAGE_MAXIMUM (Keyboard LANG9)
     #  0x81, 0x00, //   INPUT (Data,Ary,Abs)
     #  0xc0        // END_COLLECTION
-    printf '\x05\x01\x09\x06\xa1\x01\x05\x07\x19\xe0\x29\xe7\x15\x00\x25\x01\x75\x01\x95\x08\x81\x02\x95\x01\x75\x08\x81\x03\x95\x05\x75\x01\x05\x08\x19\x01\x29\x05\x91\x02\x95\x01\x75\x03\x91\x03\x95\x06\x75\x08\x15\x00\x25\x65\x05\x07\x19\x00\x29\x65\x81\x00\xc0' > functions/hid.0/report_desc
+    printf '\x05\x01\x09\x06\xa1\x01\x05\x07\x19\xe0\x29\xe7\x15\x00\x25\x01\x75\x01\x95\x08\x81\x02\x95\x01\x75\x08\x81\x03\x95\x05\x75\x01\x05\x08\x19\x01\x29\x05\x91\x02\x95\x01\x75\x03\x91\x03\x95\x06\x75\x08\x15\x00\x25\x98\x05\x07\x19\x00\x29\x98\x81\x00\xc0' > functions/hid.0/report_desc
 
     # Create HID mouse function
     mkdir functions/hid.1

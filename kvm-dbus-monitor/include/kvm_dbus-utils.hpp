@@ -77,16 +77,16 @@ enum triggerEvent
 
 extern const std::string kvmJsonPath;
 
-extern const std::string ObjPath;
-extern const std::string ServiceName;
-extern const std::string RecObjPath;
+extern std::string ObjPath;
+extern std::string ServiceName;
+extern std::string RecObjPath;
 
-extern const std::string scrnshotInterface;
-extern const std::string scrnRecInterface;
+extern std::string scrnshotInterface;
+extern std::string scrnRecInterface;
 
-extern const std::string scrnRecTriggInterface;
-extern const std::string scrnRecRmtStoreInterface;
-extern const std::string scrnRecPreEvntInterface;
+extern std::string scrnRecTriggInterface;
+extern std::string scrnRecRmtStoreInterface;
+extern std::string scrnRecPreEvntInterface;
 
 /*External Services for Monitoring */
 extern const std::string bsodObjPath;
@@ -146,6 +146,7 @@ extern const uint32_t fanReconnectSuppressionSecs;
 int updateJson();
 int loadJson();
 bool isMountedFromRemote(const std::string& folderPath);
+void configureDbusInstance(uint8_t instanceId);
 int createMountDirectory(const std::string& path, int mode);
 int mountRemoteShare(const std::string& source, const std::string& target,
                      const std::string& fsType, unsigned long flags,

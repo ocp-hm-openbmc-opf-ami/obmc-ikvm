@@ -470,7 +470,6 @@ void Server::sendFrame()
 
         /* Disconnecting the clients immediately when KVM has been disabled from
          * WebUI*/
-#ifndef MULTI_HOST_DEFAULT_MODE
         if (isKvmDisabled)
         {
             handleKVMServiceDisabled(cl->screen);
@@ -479,7 +478,6 @@ void Server::sendFrame()
             ikvm::eventLogSupport("OpenBMC.0.1.KVMRedirectionDisabled");
             continue;
         }
-#endif
 
         /* Disconnect the clients when unregister happen from other services*/
         if (cd->sessionId)

@@ -32,6 +32,13 @@ typedef union
 /* @brief Initial value of Host LED state In Server*/
 constexpr uint8_t INITIAL_LED_STATE = 0xFF;
 
+/* @brief Bounded wait (ms) for the host LED report after a lock-key change */
+constexpr int HOST_LED_READ_TIMEOUT_MS = 50;
+
+/* @brief Max queued host LED reports drained per read so a stale backlog
+ * value is never mistaken for the current host state */
+constexpr int HOST_LED_DRAIN_MAX = 8;
+
 /*
  * @class Input
  * @brief Receives events from RFB clients and sends reports to the USB input
@@ -191,11 +198,16 @@ class Input
     /*
      * @brief Reads the Host keyboard-output report
      * & updates the hostkeyboardLEDState. (AMI Extension)
+     *
+     * @param[in] waitMs - max time to wait for a host LED report; 0 = poll
      */
-    int readKeyBoardOutReport();
+    int readKeyBoardOutReport(int waitMs = 0);
 
     bool writeKeyboard(const uint8_t* report);
     void writePointer(const uint8_t* report);
+
+    /* @brief Taps a host lock key so the host LED converges to the client */
+    void sendLockKeyTap(uint8_t scancode);
 
     /* @brief File descriptor for the USB keyboard device */
     int keyboardFd;

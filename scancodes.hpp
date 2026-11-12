@@ -99,3 +99,17 @@
 #define USBHID_KEY_INTLBACKSLASH 0x64
 #define USBHID_KEY_KP_EQUAL 0x67
 #define USBHID_MENU 0x65
+
+/* JIS keyboard IME keys (USB HID Usage Tables, Keyboard/Keypad page 0x07) */
+#define USBHID_KEY_INTL2_KANA 0x88
+#define USBHID_KEY_INTL4_HENKAN 0x8a
+#define USBHID_KEY_INTL5_MUHENKAN 0x8b
+#define USBHID_KEY_LANG5_ZENKAKUHANKAKU 0x94
+
+/* JIS keyboard "Ro" key (\/_/ろ), distinct from the regular Backslash and
+ * Minus keys (USB HID Usage Tables, Keyboard/Keypad page 0x07) */
+#define USBHID_KEY_INTL1_RO 0x87
+
+/* JIS keyboard Yen key (¥/|), distinct from the regular Backslash key
+ * (USB HID Usage Tables, Keyboard/Keypad page 0x07) */
+#define USBHID_KEY_INTL3_YEN 0x89
