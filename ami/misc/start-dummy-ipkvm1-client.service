@@ -1,0 +1,14 @@
+[Unit]
+Description=Trigger Initial Connection for KVM1
+After=start-ipkvm1.socket start-ipkvm1.service
+Requires=start-ipkvm1.socket start-ipkvm1.service
+PartOf=start-ipkvm1.socket start-ipkvm1.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/connect_dummy_ipkvm1_client.sh
+RemainAfterExit=no
+SyslogIdentifier=dummy-kvm1-client
+
+[Install]
+WantedBy=start-ipkvm1.socket start-ipkvm1.service

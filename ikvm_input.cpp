@@ -24,7 +24,13 @@ namespace ikvm
 {
 using namespace phosphor::logging;
 using namespace sdbusplus::xyz::openbmc_project::Common::File::Error;
-
+#ifdef NUVOTON_ENABLED
+Input::Input(const std::string& kbdPath, const std::string& ptrPath) :
+    keyboardFd(-1), pointerFd(-1), keyboardReport{0}, pointerReport{0},
+    keyboardPath(kbdPath), pointerPath(ptrPath),
+    keyboardLedState{INITIAL_LED_STATE}
+{}
+#else
 Input::Input(const std::string& kbdPath, const std::string& ptrPath,
              const std::string& udc) :
     keyboardFd(-1), pointerFd(-1), keyboardReport{0}, pointerReport{0},
@@ -51,6 +57,7 @@ Input::Input(const std::string& kbdPath, const std::string& ptrPath,
     hidUdcStream.open(hidUdcPath, std::ios::out | std::ios::app);
 #endif
 }
+#endif
 
 Input::~Input()
 {
@@ -72,6 +79,10 @@ Input::~Input()
 
 void Input::connect()
 {
+    /* Force the probe to re-run for each new session; otherwise a stale
+     * LED byte from the previous session skips re-learning the host state. */
+    keyboardLedState.Byte = INITIAL_LED_STATE;
+#ifndef NUVOTON_ENABLED
     try
     {
         if (udcName.empty())
@@ -171,7 +182,7 @@ void Input::connect()
                         entry("ERROR=%s", e.what()));
         return;
     }
-
+#endif
     if (!keyboardPath.empty())
     {
         keyboardFd =
@@ -209,7 +220,7 @@ void Input::disconnect()
         close(pointerFd);
         pointerFd = -1;
     }
-
+#ifndef NUVOTON_ENABLED
     try
     {
         hidUdcStream << "" << std::endl;
@@ -219,6 +230,7 @@ void Input::disconnect()
         log<level::ERR>("Failed to disconnect HID gadget",
                         entry("ERROR=%s", e.what()));
     }
+#endif
 }
 
 void Input::keyEvent(rfbBool down, rfbKeySym key, rfbClientPtr cl)
@@ -228,8 +240,6 @@ void Input::keyEvent(rfbBool down, rfbKeySym key, rfbClientPtr cl)
     cd->lastActivityTime = std::chrono::steady_clock::now();
     Input* input = cd->input;
     bool sendKeyboard = false;
-    static bool isCapsLockActive = false;
-    static bool modifierkeypressed = false;
     if (input->keyboardFd < 0)
     {
         return;
@@ -239,39 +249,44 @@ void Input::keyEvent(rfbBool down, rfbKeySym key, rfbClientPtr cl)
     /* read Keyboard output before processing keyevent */
     input->readKeyBoardOutReport();
 
+    bool ledMayChange = (down && (key == XK_Num_Lock || key == XK_Caps_Lock ||
+                                  key == XK_Scroll_Lock));
+
     if (down)
     {
         uint8_t sc = keyToScancode(key);
         if (sc)
         {
-            // To Handle TightVNC + Caps + shift case .
-            // Reset the shift Modifier already enabled in case of TightVNC
-            if (modifierkeypressed && cl->tightEncodingSupport &&
-                cl->enableCursorPosUpdates)
+            if (input->keyboardLedState.Byte != INITIAL_LED_STATE &&
+                (input->keyboardReport[0] & 0xDD) == 0 &&
+                !cl->enableKeyboardLedState)
             {
-                if (key >= 'a' && key <= 'z')
+                /* Required host CapsLock = isUppercase XOR Shift-held. */
+                if ((key >= 'A' && key <= 'Z') || (key >= 'a' && key <= 'z'))
                 {
-                    if (input->keysDown.find(key) == input->keysDown.end())
+                    bool shiftHeld = (input->keyboardReport[0] & 0x22) != 0;
+                    bool capsWanted = (key >= 'A' && key <= 'Z') != shiftHeld;
+                    if ((bool)input->keyboardLedState.CapsLock != capsWanted)
                     {
-                        input->keyboardReport[0] &= ~0x02;
-                        sendKeyboard = true;
+                        input->sendLockKeyTap(USBHID_KEY_CAPSLOCK);
+                        ledMayChange = true;
                     }
                 }
-            }
-            else if (cl->tightEncodingSupport && cl->enableCursorPosUpdates &&
-                     (key >= 'A' && key <= 'Z'))
-            {
-                // To Handle TightVNC + Caps case.
-                //  Set the shiftmodifier if TightVNC client, To send uppercase
-                //  letter
-                if (!modifierkeypressed)
+
+                if (((key >= XK_KP_0 && key <= XK_KP_9) ||
+                     key == XK_KP_Decimal) &&
+                    !input->keyboardLedState.NumLock)
                 {
-                    if (!(input->keyboardReport[0] & 0x02))
-                    {
-                        input->keyboardReport[0] |= 0x02;
-                        isCapsLockActive = true;
-                        sendKeyboard = true;
-                    }
+                    input->sendLockKeyTap(USBHID_KEY_NUMLOCK);
+                    ledMayChange = true;
+                }
+                else if (((key >= XK_KP_Home && key <= XK_KP_Delete) ||
+                          (key >= XK_Home && key <= XK_Begin) ||
+                          key == XK_Insert || key == XK_Delete) &&
+                         input->keyboardLedState.NumLock)
+                {
+                    input->sendLockKeyTap(USBHID_KEY_NUMLOCK);
+                    ledMayChange = true;
                 }
             }
             if (input->keysDown.find(key) == input->keysDown.end())
@@ -294,7 +309,6 @@ void Input::keyEvent(rfbBool down, rfbKeySym key, rfbClientPtr cl)
             uint8_t mod = keyToMod(key);
             if (mod)
             {
-                modifierkeypressed = true;
                 input->keyboardReport[0] |= mod;
                 sendKeyboard = true;
             }
@@ -309,14 +323,6 @@ void Input::keyEvent(rfbBool down, rfbKeySym key, rfbClientPtr cl)
             input->keyboardReport[it->second] = 0;
             input->keysDown.erase(it);
             sendKeyboard = true;
-            // To Handle TightVNC + Caps case.
-            // Reset the shift modifier if it was applied in TightVNC
-            if (cl->tightEncodingSupport && cl->enableCursorPosUpdates &&
-                (key >= 'A' && key <= 'Z') && isCapsLockActive)
-            {
-                isCapsLockActive = false;
-                input->keyboardReport[0] &= ~0x02;
-            }
         }
         else
         {
@@ -324,7 +330,6 @@ void Input::keyEvent(rfbBool down, rfbKeySym key, rfbClientPtr cl)
             if (mod)
             {
                 input->keyboardReport[0] &= ~mod;
-                modifierkeypressed = false;
                 sendKeyboard = true;
             }
         }
@@ -339,8 +344,34 @@ void Input::keyEvent(rfbBool down, rfbKeySym key, rfbClientPtr cl)
         /* delay to give sufficient time for output report generation */
         std::this_thread::sleep_for(std::chrono::milliseconds(15));
         /* read Keyboard output report after write operation */
-        input->readKeyBoardOutReport();
+        input->readKeyBoardOutReport(
+            ledMayChange ? HOST_LED_READ_TIMEOUT_MS : 0);
     }
+}
+
+void Input::sendLockKeyTap(uint8_t scancode)
+{
+    /* Tap a host lock key alongside currently held keys so the host LED
+     * converges. */
+    uint8_t lockReport[KEY_REPORT_LENGTH];
+    memcpy(lockReport, keyboardReport, KEY_REPORT_LENGTH);
+
+    for (unsigned int i = 2; i < KEY_REPORT_LENGTH; ++i)
+    {
+        if (lockReport[i] == 0)
+        {
+            lockReport[i] = scancode;
+            break;
+        }
+    }
+    writeKeyboard(lockReport);
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+
+    /* release the lock key by restoring the original held state */
+    writeKeyboard(keyboardReport);
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
 }
 
 void Input::pointerEvent(int buttonMask, int x, int y, rfbClientPtr cl)
@@ -655,6 +686,26 @@ uint8_t Input::keyToScancode(rfbKeySym key)
                 break;
             case XK_Menu:
                 scancode = USBHID_MENU;
+                break;
+            case XK_Hiragana_Katakana:
+                scancode = USBHID_KEY_INTL2_KANA;
+                break;
+            case XK_Henkan:
+                scancode = USBHID_KEY_INTL4_HENKAN;
+                break;
+            case XK_Muhenkan:
+                scancode = USBHID_KEY_INTL5_MUHENKAN;
+                break;
+            case XK_Zenkaku_Hankaku:
+                scancode = USBHID_KEY_LANG5_ZENKAKUHANKAKU;
+                break;
+            case XK_Ro_backslash:
+            case XK_Ro_underscore:
+                scancode = USBHID_KEY_INTL1_RO;
+                break;
+            case XK_Yen_sign:
+            case XK_Yen_bar:
+                scancode = USBHID_KEY_INTL3_YEN;
                 break;
         }
     }

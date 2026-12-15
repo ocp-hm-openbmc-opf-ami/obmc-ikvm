@@ -5,6 +5,7 @@
 
 #include <linux/videodev2.h>
 
+#include <chrono>
 #include <deque>
 #include <fstream>
 #include <mutex>
@@ -28,8 +29,12 @@ class Video
      * @param[in] input - Reference to the Input object
      * @param[in] fr    - desired frame rate of the video
      */
+#ifdef NUVOTON_ENABLED
+    Video(const std::string& p, Input& input, int fr = 30, int sub = 0);
+#else
     Video(const std::string& p, Input& input, int fr = 30, int sub = 0,
           int fmt = 0);
+#endif
     ~Video();
     Video(const Video&) = default;
     Video& operator=(const Video&) = default;
@@ -94,19 +99,56 @@ class Video
      */
     inline size_t getFrameSize() const
     {
+#ifdef NUVOTON_ENABLED
+        if (lastFrameIndex < 0)
+            return 0;
+        return buffers[lastFrameIndex].payload;
+#else
         if (buffersDone.empty())
             return 0;
         return buffers[buffersDone.front()].payload;
+#endif
     }
     inline size_t getFrameSize(unsigned int i) const
     {
         return buffers[i].payload;
     }
+#ifdef NUVOTON_ENABLED
+    /*
+     * @brief Gets the driver sequence number of the current frame
+     *
+     * @return Sequence of buffers[lastFrameIndex], UINT32_MAX if none
+     */
+    inline uint32_t getLastFrameSequence() const
+    {
+        if (lastFrameIndex < 0)
+            return UINT32_MAX;
+        return buffers[lastFrameIndex].sequence;
+    }
+    /*
+     * @brief Re-queries DV timings so the driver re-programs the capture
+     *        window delay, then drops the current and next few frames.
+     */
+    void refreshTimings(bool dropFrames = true);
+    /*
+     * @brief Milliseconds since streaming was last started, 0 if closed
+     */
+    long long streamAgeMs() const;
+    /*
+     * @brief True while the last timings query failed (no video signal)
+     */
+    inline bool hasTimingsError() const
+    {
+        return timingsError;
+    }
+#endif
     /*
      * @brief Gets the video frame count in sequence
      *
      * @return Value of video frame count in sequence
      */
+
+#ifndef NUVOTON_ENABLED
     inline size_t getFrameCount() const
     {
         if (buffersDone.empty())
@@ -117,6 +159,7 @@ class Video
     {
         return buffers[i].sequence;
     }
+#endif
     /*
      * @brief Gets the height of the video frame
      *
@@ -133,6 +176,24 @@ class Video
     inline uint32_t getPixelformat() const
     {
         return pixelformat;
+    }
+    /*
+     * @brief Gets the actual pixel format of the video frame - nuvoton
+     *
+     * @return Value of the actual pixel format of video frame - nuvoton
+     */
+    inline uint32_t getPixelFormat() const
+    {
+        return pixelFormat;
+    }
+    /*
+     * @brief Gets the pixel format that we want to use - nuvoton
+     *
+     * @return Value of the pixel format that we want to use - nuvoton
+     */
+    inline uint32_t getWantedPixelFormat() const
+    {
+        return wantedPixelFormat;
     }
     /*
      * @brief Gets the width of the video frame
@@ -206,11 +267,21 @@ class Video
      *
      * @return Bounding-box of the video frame
      */
+#ifndef NUVOTON_ENABLED
     inline v4l2_rect getBoundingBox(unsigned int i) const
     {
         return buffers[i].box;
     }
+#endif
 
+    unsigned int getRectCount();
+
+    void setCaptureMode(bool completeFrame);
+
+    inline void setWantedPixelFormat(uint32_t format)
+    {
+        wantedPixelFormat = format;
+    }
     /* @brief Number of bits per component of a pixel */
     static const int bitsPerSample;
     /* @brief Number of bytes of storage for a pixel */
@@ -252,6 +323,13 @@ class Video
      * @return Host video Signal status
      */
     uint32_t getSignalStatus();
+#ifdef NUVOTON_ENABLED
+    /*
+     * @brief Builds a solid-color RGB565 placeholder frame, sized to the
+     * current width/height, shown when there is no video signal.
+     */
+    void getPlaceholderFrame(std::vector<char>& buf);
+#endif
     /* @brief Performs the video frame jpeg-capture format change operation*/
     void formatChange(int newformat);
     /*
@@ -268,6 +346,16 @@ class Video
     static void videoRecord(Video* video);
     void pushRecFrame();
     void clearRecQueue();
+#ifdef NUVOTON_ENABLED
+    /*
+     * @brief Takes the newest queued raw RGB565 record frame and encodes it
+     * to JPEG. Called from the record thread, off the capture path.
+     *
+     * @param[out] out - encoded JPEG bytes
+     * @return true if a frame was taken and encoded
+     */
+    bool takeRecJpeg(std::vector<char>& out);
+#endif
     /*
      * @brief dbus call to update video record status
      *
@@ -345,6 +433,24 @@ class Video
      *        prevents pushing duplicate frames when sendFrame() skips
      *        releaseFrames() (VNC client has needUpdate=false). */
     uint32_t lastPushedSeq = UINT32_MAX;
+#ifdef NUVOTON_ENABLED
+    /* @brief Dimensions of the frame in recFrameQueue (guarded by recMutex) */
+    size_t recFrameWidth = 0;
+    size_t recFrameHeight = 0;
+    /* @brief Frames still to discard after STREAMON; the first frames come
+     *        back horizontally offset (black band on the left). */
+    int framesToSkip = 0;
+    /* @brief When STREAMON last succeeded; a long-running stream has its
+     *        capture delay settled. */
+    std::chrono::steady_clock::time_point streamStartedAt{};
+#endif
+
+    /* @brief Actual pixel format that driver used - nuvoton*/
+    uint32_t pixelFormat;
+    /* @brief Pixel format that we want to use - nuvoton*/
+    uint32_t wantedPixelFormat;
+    /* @brief Current capture mode that driver used - nuvoton*/
+    int curCaptureMode;
 };
 
 } // namespace ikvm

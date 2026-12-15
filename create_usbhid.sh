@@ -1,6 +1,35 @@
 #!/bin/sh
 
-if [ "$2" = "1" ]; then
+# Detect ci_hdrc.* devices and set NUVOTON_ENABLED flag
+DEVICE_PATH="/sys/bus/platform/devices"
+
+if ls "${DEVICE_PATH}"/ci_hdrc.* >/dev/null 2>&1; then
+    NUVOTON_ENABLED=1
+    echo "NUVOTON_ENABLED: ci_hdrc devices detected" >&2
+else
+    NUVOTON_ENABLED=0
+    echo "NUVOTON_ENABLED: not set, using default configuration" >&2
+fi
+
+export NUVOTON_ENABLED
+
+if [ "$NUVOTON_ENABLED" = "1" ]; then
+    hid_conf_directory="/sys/kernel/config/usb_gadget/obmc_hid"
+    version_above_5(){
+      MAJOR_VERSION=$(uname -r | awk -F '.' '{print $1}')
+      if [ $MAJOR_VERSION -ge 6 ]  ; then
+        return 0
+      else
+        return 1
+      fi
+    }
+
+    dev_name="f0830000.udc"
+    if version_above_5
+    then
+      dev_name="ci_hdrc.0"
+    fi
+elif [ "$2" = "1" ]; then
     # For AST2700 dual nodes - Node 1
     hid_conf_directory="/sys/kernel/config/usb_gadget/obmc_hid1"
     # Check for Venice platform first, then EVB
@@ -38,7 +67,11 @@ create_hid() {
     mkdir strings/0x409
 
     echo "OpenBMC" > strings/0x409/manufacturer
+if [ "$NUVOTON_ENABLED" = "1" ]; then
+    echo "virtual_input" > strings/0x409/product
+else
     echo "Virtual Keyboard and Mouse" > strings/0x409/product
+fi
     echo "OBMC0001" > strings/0x409/serialnumber
 
     # Create HID keyboard function
@@ -75,13 +108,17 @@ create_hid() {
     #  0x95, 0x06, //   REPORT_COUNT (6)
     #  0x75, 0x08, //   REPORT_SIZE (8)
     #  0x15, 0x00, //   LOGICAL_MINIMUM (0)
-    #  0x25, 0x65, //   LOGICAL_MAXIMUM (101)
+    #  0x25, 0x98, //   LOGICAL_MAXIMUM (152) -- covers the full JIS
+    #                 International1-9/LANG1-9 Usage ID family (0x87-0x98,
+    #                 USB HID Usage Tables), not just the 6 of 18 currently
+    #                 used, so a future key in that same family doesn't
+    #                 need this descriptor revisited again
     #  0x05, 0x07, //   USAGE_PAGE (Keyboard)
     #  0x19, 0x00, //   USAGE_MINIMUM (Reserved (no event indicated))
-    #  0x29, 0x65, //   USAGE_MAXIMUM (Keyboard Application)
+    #  0x29, 0x98, //   USAGE_MAXIMUM (Keyboard LANG9)
     #  0x81, 0x00, //   INPUT (Data,Ary,Abs)
     #  0xc0        // END_COLLECTION
-    printf '\x05\x01\x09\x06\xa1\x01\x05\x07\x19\xe0\x29\xe7\x15\x00\x25\x01\x75\x01\x95\x08\x81\x02\x95\x01\x75\x08\x81\x03\x95\x05\x75\x01\x05\x08\x19\x01\x29\x05\x91\x02\x95\x01\x75\x03\x91\x03\x95\x06\x75\x08\x15\x00\x25\x65\x05\x07\x19\x00\x29\x65\x81\x00\xc0' > functions/hid.0/report_desc
+    printf '\x05\x01\x09\x06\xa1\x01\x05\x07\x19\xe0\x29\xe7\x15\x00\x25\x01\x75\x01\x95\x08\x81\x02\x95\x01\x75\x08\x81\x03\x95\x05\x75\x01\x05\x08\x19\x01\x29\x05\x91\x02\x95\x01\x75\x03\x91\x03\x95\x06\x75\x08\x15\x00\x25\x98\x05\x07\x19\x00\x29\x98\x81\x00\xc0' > functions/hid.0/report_desc
 
     # Create HID mouse function
     mkdir functions/hid.1
@@ -145,6 +182,9 @@ create_hid() {
 }
 
 connect_hid() {
+    if [ "$NUVOTON_ENABLED" = "1" ]; then
+        echo "${dev_name}" > UDC
+    else
     if ! grep -q "${DEV_NAME}:p" UDC; then
         i=0
         num_ports=5
@@ -158,13 +198,24 @@ connect_hid() {
         done
         echo "${DEV_NAME}:p${port}" > UDC
     fi
+  fi
 }
 
 disconnect_hid() {
+    if [ "$NUVOTON_ENABLED" = "1" ]; then
+        if grep -q "${dev_name}" UDC; then
+            echo "" > UDC
+        fi
+    else
     if grep -q "${DEV_NAME}:p" UDC; then
         echo "" > UDC
     fi
+    fi
 }
+if [ "$NUVOTON_ENABLED" = "1" ]; then
+
+original_directory="$(pwd)"
+fi
 
 if [ ! -e "${hid_conf_directory}" ]; then
     create_hid
@@ -179,4 +230,7 @@ elif [ "$1" = "disconnect" ]; then
 else
     echo >&2 "Invalid option: $1. Use 'connect' or 'disconnect'."
     exit 1
+fi
+if [ "$NUVOTON_ENABLED" = "1" ]; then
+cd "${original_directory}"
 fi

@@ -39,10 +39,12 @@ void Interface::initialize()
         kvmDbus::loadJson();
 
         addScreenshotInterface();
+#ifndef MULTI_HOST_DEFAULT_MODE
         addVideoRecordInterface();
         addscrnRecTriggInterface();
         addscrnRecRmtStoreInterface();
         addscrnRecPreEvntInterface();
+#endif
     }
     catch (const std::exception& e)
     {

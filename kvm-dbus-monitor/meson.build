@@ -9,6 +9,13 @@ project(
 
 cpp = meson.get_compiler('cpp')
 
+if get_option('dual_node').enabled()
+    add_project_arguments('-DMULTI_HOST_DEFAULT_MODE', language: 'cpp')
+    message('Dual Node support is enabled; AVR interface will be disabled')
+else
+    message('Dual Node support is disabled; AVR interface will be enabled')
+endif
+
 configure_file(
     input: 'conf/kvm-dbus-monitor.json',
     output: 'kvm-dbus-monitor.json',
@@ -59,13 +66,19 @@ fs.copyfile(
 )
 
 fs.copyfile(
+    'kvm-dbus-monitor1.service',
+    install: get_option('dual_node').enabled(),
+    install_dir: dependency('systemd').get_variable('systemdsystemunitdir')
+)
+
+fs.copyfile(
     'conf/auto-video-trigger.service',
-    install: true,
-    install_dir: dependency('systemd').get_variable('systemdsystemunitdir'),
+    install: not get_option('dual_node').enabled(),
+    install_dir: dependency('systemd').get_variable('systemdsystemunitdir')
 )
 
 fs.copyfile(
     'conf/auto-video-trigger.timer',
-    install: true,
-    install_dir: dependency('systemd').get_variable('systemdsystemunitdir'),
+    install: not get_option('dual_node').enabled(),
+    install_dir: dependency('systemd').get_variable('systemdsystemunitdir')
 )

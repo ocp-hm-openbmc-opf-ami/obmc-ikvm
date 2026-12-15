@@ -5,6 +5,12 @@
 #include "ikvm_input.hpp"
 #include "ikvm_video.hpp"
 
+#include <rfb/rfb.h>
+
+#include <atomic>
+#include <mutex>
+#include <vector>
+
 #define DEFAULT_SID 0         // Default Session ID
 #define DEFAULT_IP "~"        // Loopback IP address
 #define USER_NAME "local"     // Default user
@@ -128,6 +134,17 @@ class Server
     {
         return video;
     }
+
+    void checkClientFormat();
+#ifdef NUVOTON_ENABLED
+    // Restart the full-frame phase so clients resync after frames were taken
+    // by another consumer (e.g. a screenshot).
+    inline void requestFullFrames()
+    {
+        captureModeCounter = COMPLETE_FRAME_COUNT;
+    }
+#endif
+    void dumpFps();
 
 #ifdef TEST
     rfbScreenInfoPtr getScreenInfoPtr() const
@@ -294,6 +311,19 @@ class Server
     Video& video;
     /* @brief Default framebuffer storage */
     std::vector<char> framebuffer;
+#ifdef NUVOTON_ENABLED
+    /* @brief Staging framebuffer for lock-minimized RGB565 updates */
+    std::vector<char> framebufferStaging;
+    /* @brief Guards framebuffer/screen dimensions against concurrent
+     * resize (video thread) vs RFB client processing (server thread).
+     * Nuvoton-only: its RGB565 path relies on libvncserver's generic
+     * auto-send mechanism, which raced against buffer reallocation; the
+     * AST/JPEG path sends synchronously per-client and isn't exposed to
+     * that race. */
+    std::mutex frameBufferMutex;
+    /* @brief Solid-color frame sent while there is no video signal */
+    std::vector<char> placeholderFrame;
+#endif
     /* @brief Identical frames detection */
     bool calcFrameCRC;
     /* @brief Cursor bitmap width */
@@ -344,6 +374,24 @@ class Server
         " o    oxxxo         "
         "       oxo          "
         "        o           ";
+#ifdef NUVOTON_ENABLED
+    static constexpr int COMPLETE_FRAME_COUNT = 5;
+    // Written on newClient (serverThread) and read/decremented in sendFrame
+    // (statusUpdateThread); atomic guards that cross-thread access.
+    std::atomic<int> captureModeCounter;
+#endif
+    /* Dump FPS every 10 seconds */
+    static constexpr int FPS_DUMP_RATE = 10;
+    unsigned int fpsCounter;
+    timespec start;
+
+    rfbBool rfbSendCompressedDataHextile(rfbClientPtr cl, char* buf,
+                                         int compressedLen);
+
+    void rfbNuInitRfbFormat(rfbScreenInfoPtr screen);
+    void rfbNuNewFramebuffer(rfbScreenInfoPtr screen, char* framebuffer,
+                             int width, int height, int bitsPerSample,
+                             int samplesPerPixel, int bytesPerPixel);
 };
 
 } // namespace ikvm
