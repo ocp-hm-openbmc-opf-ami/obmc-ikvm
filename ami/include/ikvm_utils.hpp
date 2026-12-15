@@ -57,7 +57,8 @@ constexpr uint32_t IVTP_NUMBER_SIZE = 2;
 constexpr uint32_t IVTP_PAYLOAD_LENGTH_HOLDER_SIZE = 4;
 constexpr uint32_t IVTP_STATUS_SIZE = 2;
 constexpr uint32_t IVTP_MIN_SIZE = 12;
-constexpr uint32_t IVTP_MAX_WAIT_CYCLES = 100;
+// Allow delayed IVTP client registration messages.
+constexpr uint32_t IVTP_MAX_WAIT_CYCLES = 200;
 
 #define IVTP_STOP_SESSION_IMMEDIATE 0x0008
 
@@ -89,17 +90,17 @@ using namespace phosphor::logging;
 
 extern const char* DBUS_PROPERTIES_INTERFACE;
 /*@brief common objectpath for kvm dbus interface */
-extern const std::string kvmObjPath;
-extern const std::string videoRecObjPath;
+extern std::string kvmObjPath;
+extern std::string videoRecObjPath;
 /*@brief  well-known name for kvm service */
-extern const std::string kvmServiceName;
+extern std::string kvmServiceName;
 /*@brief screenshot interface name */
-extern const std::string scrnshotInterface;
+extern std::string scrnshotInterface;
 
 /*@brief KVM Dbus Details */
-extern const std::string videoRecInterface;
-extern const std::string remoteStorageInterface;
-extern const std::string prEventInterface;
+extern std::string videoRecInterface;
+extern std::string remoteStorageInterface;
+extern std::string prEventInterface;
 
 /*@brief required parameter for BSOD monitor */
 extern const std::string bsodObjPath;
@@ -113,8 +114,8 @@ extern std::atomic<bool> scrnshotFlag;
 extern std::atomic<bool> InitFlag;
 
 /*@brief Screenshot store paths*/
-extern const std::string bsodAsJpeg;
-extern const std::string bsodDir;
+extern std::string bsodAsJpeg;
+extern std::string bsodDir;
 
 /*@brief pointer to Screenshot interface */
 extern std::shared_ptr<sdbusplus::asio::dbus_interface> kvmScrnshotIface;
@@ -134,7 +135,7 @@ extern const std::string smgrWebIface;
 
 /*@brief service manager DBus- details*/
 extern const std::string serviceMgrService;
-extern const std::string serviceMgrKvmObjPath;
+extern std::string serviceMgrKvmObjPath;
 extern const std::string serviceMgrIface;
 
 using sessionInfo =
@@ -322,5 +323,38 @@ std::map<std::string, std::string> parseKeyValueString(
  * @param[in] msg - The message to log.
  */
 void eventLogSupport(const std::string& msg);
+
+#ifdef NUVOTON_ENABLED
+/*
+ * @brief Encode an RGB565 framebuffer to a JPEG byte stream. Nuvoton delivers
+ *        RGB565 (no hardware JPEG) but consumers (web BSOD page, record) need
+ *        JPEG.
+ *
+ * @param[in]  rgb565  - width*height*2 bytes of RGB565 pixels
+ * @param[in]  width   - frame width in pixels
+ * @param[in]  height  - frame height in pixels
+ * @param[out] jpegOut - receives the encoded JPEG bytes
+ * @param[in]  quality - JPEG quality (1-100)
+ * @return true on success
+ */
+bool rgb565ToJpeg(const uint8_t* rgb565, int width, int height,
+                  std::vector<uint8_t>& jpegOut, int quality = 80);
+
+/*
+ * @brief Decode a JPEG file's bytes to an RGB565 buffer sized width*height,
+ *        nearest-neighbor resampling if the JPEG's native size differs.
+ *        Used to show the real POWER_OFF/NO_SIGNAL artwork on the Nuvoton
+ *        live stream instead of a generic solid-color placeholder.
+ *
+ * @param[in]  jpeg     - encoded JPEG bytes
+ * @param[in]  jpegSize - size of jpeg in bytes
+ * @param[in]  width    - target frame width in pixels
+ * @param[in]  height   - target frame height in pixels
+ * @param[out] rgb565Out - receives width*height*2 bytes of RGB565 pixels
+ * @return true on success
+ */
+bool jpegToRgb565(const uint8_t* jpeg, size_t jpegSize, int width, int height,
+                  std::vector<uint8_t>& rgb565Out);
+#endif // NUVOTON_ENABLED
 
 } // namespace ikvm

@@ -1,0 +1,15 @@
+[Unit]
+Description=KVM1 Dbus monitor and Interface Service
+ConditionPathIsMountPoint=/sys/kernel/config
+ConditionPathExists=/etc/kvm-dbus-monitor.json
+After=kvm-dbus-monitor.service
+
+[Service]
+Restart=always
+RestartSec=5
+ExecStart=/usr/bin/kvm-dbus-monitor --instance 1
+SyslogIdentifier=kvm-dbus-monitor1
+BusName=xyz.openbmc_project.Kvm1
+
+[Install]
+WantedBy=multi-user.target

@@ -56,6 +56,7 @@ void Monitor::initialize(
 void Monitor::AsyncRecordTrigger(
     std::shared_ptr<sdbusplus::asio::connection> conn, std::string recType)
 {
+#ifndef MULTI_HOST_DEFAULT_MODE
     conn->async_method_call(
         [this](const boost::system::error_code& ec,
                const std::string& response) {
@@ -73,8 +74,8 @@ void Monitor::AsyncRecordTrigger(
             }
             log<level::DEBUG>("Video record Triggered Succesfully");
         },
-        "xyz.openbmc_project.Kvm", "/xyz/openbmc_project/Kvm",
-        "xyz.openbmc_project.Kvm.VideoRecord", "TriggerRecord", recType);
+        ServiceName, ObjPath, scrnRecInterface, "TriggerRecord", recType);
+#endif
 }
 
 sdbusplus::bus::match_t Monitor::bsodErrorEventMonitor(
@@ -112,9 +113,8 @@ sdbusplus::bus::match_t Monitor::bsodErrorEventMonitor(
                         }
                         log<level::DEBUG>("ScreenShot triggered successfully");
                     },
-                    "xyz.openbmc_project.Kvm", "/xyz/openbmc_project/Kvm",
-                    "xyz.openbmc_project.Kvm.Screenshot", "TriggerScreenshot",
-                    scrnshotType);
+                    ServiceName, ObjPath, scrnshotInterface,
+                    "TriggerScreenshot", scrnshotType);
 
                 AsyncRecordTrigger(conn, "Start");
             }
